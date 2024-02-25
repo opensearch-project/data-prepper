@@ -1,0 +1,37 @@
+'brazil_package_spec@1.0'
+
+common::{
+    name : "OsiDataPrepper",
+    major_version : "1.0",
+
+    // Specifies how this source package relates to others.
+    dependencies : {
+        default_closure : run,
+        closures : {
+            run : public::{
+                include : [self]
+            },
+        },
+
+        // Build-time dependencies
+        build_after : [
+            "PeruGradle",
+            "OsiDataPrepperExternalDependencies"
+        ],
+    },
+
+    // Specifies how to build the package.
+    build : {
+        command : "build-tools/bin/custom-build",
+        outputs : {
+            public_dir : "./build",
+            cleaned : ["build"],
+        },
+        env : {
+            PATH : [
+                (farm "PeruGradle" "bin"), // farm operator runs brazil-farm to install a package
+                (env PATH), // include PATH from current env
+            ],
+        },
+    },
+}

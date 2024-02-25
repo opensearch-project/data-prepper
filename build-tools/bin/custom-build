@@ -1,0 +1,74 @@
+#!/bin/sh
+
+set -x
+set -o errexit
+set -o pipefail
+
+# The use of :command:`exec` will replace the current process completely with the arguments
+# to "exec". After it completes, no further commands in your file will be executed.
+
+# Extracting the version value
+PROPERTIES_FILE=gradle.properties
+VERSION=$(grep "^version=" "$PROPERTIES_FILE" | cut -d'=' -f2)
+PATCHES_DIR="build-tools/patches"
+
+apply_patches() {
+    if [[ -f ./.patches_applied ]]; then
+        echo "Patches already applied"
+        return 0
+    fi
+
+    # Check if the patches directory exists
+    # Iterate over patch files in the directory
+    for patch_file in $PATCHES_DIR/*.patch; do
+        # Apply the patch
+        echo "Applying patch: $patch_file"
+        patch -p1 < "$patch_file"
+
+        # Check the exit status of the patch command
+        if [ $? -ne 0 ]; then
+            echo "Failed to apply patch: $patch_file"
+            return 1
+        fi
+    done
+
+    echo "All patches applied successfully."
+    touch .patches_applied
+}
+
+revert_patches() {
+    if [[ ! -f .patches_applied ]]; then
+        echo "Skipping reverting patches"
+        return 0
+    fi
+
+    # Check if the patches directory exists
+    # Iterate over patch files in the directory
+    for patch_file in $PATCHES_DIR/*.patch; do
+        # Apply the patch
+        echo "Removing patch: $patch_file"
+        patch -R -p1 < "$patch_file"
+
+        # Check the exit status of the patch command
+        if [ $? -ne 0 ]; then
+            echo "Failed to apply patch: $patch_file"
+            return 1
+        fi
+    done
+
+    echo "All patches reverted successfully."
+    rm .patches_applied
+}
+
+target=$1
+
+mkdir -p build
+rm -f ./gradlew
+rm -f ./gradlew.bat
+echo 8.5 > gradle-version
+if [[ $target == "release" ]]; then
+    apply_patches
+    run-gradlew assemble "${@:2}"
+else
+    run-gradlew "${@}"
+fi

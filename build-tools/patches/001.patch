@@ -1,0 +1,43 @@
+diff --git a/settings.gradle b/settings.gradle
+index b9f089c65..3ff82e2ea 100644
+--- a/settings.gradle
++++ b/settings.gradle
+@@ -4,23 +4,9 @@
+  */
+ 
+ pluginManagement {
+-    repositories {
+-        mavenCentral()
+-        gradlePluginPortal()
+-    }
+ }
+ 
+ dependencyResolutionManagement {
+-    repositories {
+-        mavenCentral()
+-        maven {
+-            url 'https://packages.confluent.io/maven/'
+-        }
+-        maven {
+-            url 'https://jitpack.io'
+-            content { includeGroup 'com.github.fge' }
+-        }
+-    }
+ }
+ 
+ rootProject.name = 'opensearch-data-prepper'
+@@ -113,7 +99,6 @@ include 'data-prepper-plugins:blocking-buffer'
+ include 'data-prepper-plugins:http-source'
+ include 'data-prepper-plugins:drop-events-processor'
+ include 'data-prepper-plugins:key-value-processor'
+-include 'data-prepper-plugins:type-conversion-processor'
+ include 'data-prepper-plugins:mutate-event-processors'
+ include 'data-prepper-plugins:geoip-processor'
+ include 'data-prepper-plugins:grok-processor'
+@@ -163,4 +148,4 @@ include 'data-prepper-plugins:buffer-common'
+ include 'data-prepper-plugins:dissect-processor'
+ include 'data-prepper-plugins:dynamodb-source'
+ include 'data-prepper-plugins:decompress-processor'
+-include 'data-prepper-plugins:http-common'
+\ No newline at end of file
++include 'data-prepper-plugins:http-common'
