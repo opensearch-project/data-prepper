@@ -317,7 +317,7 @@ public class OpenSearchClientFactory {
                 return TrustStoreProvider.createSSLContext(Path.of(connectionConfiguration.getCertificate()));
             }
         } else if (connectionConfiguration.isInsecure()) {
-                return TrustStoreProvider.createSSLContextWithTrustAllStrategy();
+            return TrustStoreProvider.createSSLContextWithTrustAllStrategy();
         } else {
             return null;
         }

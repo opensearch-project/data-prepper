@@ -52,7 +52,7 @@ public class TrustStoreProvider {
     public static TrustManager[] createTrustAllManager() {
         LOG.info("Using the trust all manager to create trust manager.");
         return new TrustManager[]{
-            new X509TrustAllManager()
+                new X509TrustAllManager()
         };
     }
 
@@ -107,7 +107,7 @@ public class TrustStoreProvider {
     private static SSLContext createSSLContext(final InputStream certificateInputStream) throws Exception {
         final KeyStore trustStore = createKeyStore(certificateInputStream);
         return SSLContexts.custom()
-               .loadTrustMaterial(trustStore, null).build();
+                .loadTrustMaterial(trustStore, null).build();
     }
 
     private static SSLContext createSSLContext(final InputStream certificateInputStream, final String password) throws Exception {
