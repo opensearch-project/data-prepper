@@ -33,5 +33,10 @@ common::{
                 (env PATH), // include PATH from current env
             ],
         },
+        sequences: {
+            name: "OsiDataPrepper",
+            strategy: "vsr",
+        }
+
     },
 }

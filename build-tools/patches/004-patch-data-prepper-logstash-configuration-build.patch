@@ -1,0 +1,12 @@
+diff --git a/data-prepper-logstash-configuration/build.gradle b/data-prepper-logstash-configuration/build.gradle
+index e873c4e47..9e7e3658d 100644
+--- a/data-prepper-logstash-configuration/build.gradle
++++ b/data-prepper-logstash-configuration/build.gradle
+@@ -48,3 +48,7 @@ jacocoTestCoverageVerification {
+         }))
+     }
+ }
++
++tasks.named('sourcesJar').configure {
++    dependsOn 'generateGrammarSource'
++}

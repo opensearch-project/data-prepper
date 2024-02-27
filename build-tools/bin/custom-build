@@ -62,13 +62,20 @@ revert_patches() {
 
 target=$1
 
-mkdir -p build
 rm -f ./gradlew
 rm -f ./gradlew.bat
 echo 8.5 > gradle-version
-if [[ $target == "release" ]]; then
-    apply_patches
-    run-gradlew assemble "${@:2}"
-else
-    run-gradlew "${@}"
+mkdir -p build
+rm -f ./gradlew
+rm -f ./gradlew.bat
+apply_patches
+run-gradlew "${@}"
+
+if [[ $target == "clean" ]]; then
+    git add build-tools
+    git add brazil.ion
+    git commit --allow-empty -m "tmp"
+    git reset --hard
+    git reset HEAD~ --soft
+    rm .patches_applied
 fi

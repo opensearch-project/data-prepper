@@ -1,0 +1,68 @@
+diff --git a/build.gradle b/build.gradle
+index 70ce138b9..564a14121 100644
+--- a/build.gradle
++++ b/build.gradle
+@@ -13,6 +13,7 @@ buildscript {
+ plugins {
+     id 'com.diffplug.spotless' version '6.22.0'
+     id 'io.spring.dependency-management' version '1.1.0'
++    id 'software.amazon.peru.brazilcli' version '1.+'
+ }
+ 
+ apply from: file("${rootDir}/build-resources.gradle")
+@@ -21,7 +22,10 @@ allprojects {
+     apply plugin: 'com.diffplug.spotless'
+     apply plugin: 'com.github.jk1.dependency-license-report'
+ 
+-    group = 'org.opensearch.dataprepper'
++    group = 'com.amazon.osi'
++
++    def buildId = brazilContext.packageBuildId("OsiDataPrepper")
++    version = "2.7.${buildId}"
+ 
+     ext {
+         mavenPublicationRootFile = file("${rootProject.buildDir}/m2")
+@@ -251,7 +255,9 @@ configure(mavenArtifactProjects) {
+     publishing {
+         repositories {
+             maven {
+-                url "file://${mavenPublicationRootFile.absolutePath}"
++                name = "wireRepo"
++                url = wirePackageRepositoryUrl
++                allowInsecureProtocol = true
+             }
+         }
+         publications {
+@@ -278,6 +284,7 @@ configure(mavenArtifactProjects) {
+                         url = 'https://github.com/opensearch-project/data-prepper'
+                     }
+                 }
++
+             }
+         }
+     }
+@@ -326,4 +333,22 @@ task generateThirdPartyReport(type: Copy) {
+     include 'THIRD-PARTY-NOTICES.txt'
+     rename 'THIRD-PARTY-NOTICES.txt', 'THIRD-PARTY'
+     generateThirdPartyReport.dependsOn(generateLicenseReport)
+-}
+\ No newline at end of file
++}
++
++task release {
++    // Define the subprojects you want to publish
++    def subprojectsToPublish = [
++        'data-prepper-api',
++        'data-prepper-core',
++        'data-prepper-expression',
++        'data-prepper-logstash-configuration',
++        'data-prepper-main',
++        'data-prepper-plugins'
++    ]
++
++    // Configure this task to depend on assemble and publish tasks of the specified subprojects
++    subprojectsToPublish.each { subprojectName ->
++        dependsOn "${subprojectName}:assemble"
++        dependsOn "${subprojectName}:publish"
++    }
++}
