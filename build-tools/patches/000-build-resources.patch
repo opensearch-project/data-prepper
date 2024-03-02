@@ -1,0 +1,79 @@
+diff --git a/build-resources.gradle b/build-resources.gradle
+index 9a78bd413..caebf2ceb 100644
+--- a/build-resources.gradle
++++ b/build-resources.gradle
+@@ -6,8 +6,71 @@
+ ext.coreProjects = [
+         project(':data-prepper-api'),
+         project(':data-prepper-core'),
+-        project('data-prepper-plugins:common'),
+-        project('data-prepper-expression'),
++        project(':data-prepper-plugins:common'),
++        project(':data-prepper-expression'),
+         project(':data-prepper-logstash-configuration')
+ ]
+-ext.mavenArtifactProjects = [project(':data-prepper-api')]
++ext.mavenArtifactProjects = [
++        project(':data-prepper-api'),
++        project(':data-prepper-core'),
++        project(':data-prepper-expression'),
++        project(':data-prepper-logstash-configuration'),
++        project(':data-prepper-main'),
++        project(':data-prepper-plugins'),
++        project(':data-prepper-test-common'),
++        project(':data-prepper-plugins:common'),
++        project(':data-prepper-plugins:armeria-common'),
++        project(':data-prepper-plugins:anomaly-detector-processor'),
++        project(':data-prepper-plugins:opensearch'),
++        project(':data-prepper-plugins:service-map-stateful'),
++        project(':data-prepper-plugins:mapdb-processor-state'),
++        project(':data-prepper-plugins:otel-proto-common'),
++        project(':data-prepper-plugins:otel-trace-raw-processor'),
++        project(':data-prepper-plugins:otel-trace-group-processor'),
++        project(':data-prepper-plugins:otel-trace-source'),
++        project(':data-prepper-plugins:otel-metrics-source'),
++        project(':data-prepper-plugins:otel-metrics-raw-processor'),
++        project(':data-prepper-plugins:otel-logs-source'),
++        project(':data-prepper-plugins:blocking-buffer'),
++        project(':data-prepper-plugins:http-source'),
++        project(':data-prepper-plugins:drop-events-processor'),
++        project(':data-prepper-plugins:key-value-processor'),
++        project(':data-prepper-plugins:mutate-event-processors'),
++        project(':data-prepper-plugins:geoip-processor'),
++        project(':data-prepper-plugins:grok-processor'),
++        project(':data-prepper-plugins:aggregate-processor'),
++        project(':data-prepper-plugins:log-generator-source'),
++        project(':data-prepper-plugins:date-processor'),
++        project(':data-prepper-plugins:mutate-string-processors'),
++        project(':data-prepper-plugins:s3-source'),
++        project(':data-prepper-plugins:s3-sink'),
++        project(':data-prepper-plugins:rss-source'),
++        project(':data-prepper-plugins:csv-processor'),
++        project(':data-prepper-plugins:parse-json-processor'),
++        project(':data-prepper-plugins:trace-peer-forwarder-processor'),
++        project(':data-prepper-plugins:translate-processor'),
++        project(':data-prepper-plugins:truncate-processor'),
++        project(':data-prepper-plugins:dynamodb-source-coordination-store'),
++        project(':data-prepper-plugins:failures-common'),
++        project(':data-prepper-plugins:newline-codecs'),
++        project(':data-prepper-plugins:avro-codecs'),
++        project(':data-prepper-plugins:kafka-plugins'),
++        project(':data-prepper-plugins:user-agent-processor'),
++        project(':data-prepper-plugins:in-memory-source-coordination-store'),
++        project(':data-prepper-plugins:aws-plugin-api'),
++        project(':data-prepper-plugins:aws-plugin'),
++        project(':data-prepper-plugins:obfuscate-processor'),
++        project(':data-prepper-plugins:parquet-codecs'),
++        project(':data-prepper-plugins:aws-sqs-common'),
++        project(':data-prepper-plugins:buffer-common'),
++        // Commented out subprojects, include if needed
++        // project(':data-prepper-plugins:sqs-source')
++        // project(':data-prepper-plugins:cloudwatch-logs')
++        // project(':data-prepper-plugins:http-sink')
++        // project(':data-prepper-plugins:sns-sink')
++        // project(':data-prepper-plugins:prometheus-sink')
++        project(':data-prepper-plugins:dissect-processor'),
++        project(':data-prepper-plugins:dynamodb-source'),
++        project(':data-prepper-plugins:decompress-processor'),
++        project(':data-prepper-plugins:http-common')
++]

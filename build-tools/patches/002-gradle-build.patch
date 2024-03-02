@@ -1,47 +1,74 @@
 diff --git a/build.gradle b/build.gradle
-index 70ce138b9..564a14121 100644
+index 70ce138b9..376620fd7 100644
 --- a/build.gradle
 +++ b/build.gradle
-@@ -13,6 +13,7 @@ buildscript {
+@@ -13,15 +13,20 @@ buildscript {
  plugins {
      id 'com.diffplug.spotless' version '6.22.0'
      id 'io.spring.dependency-management' version '1.1.0'
 +    id 'software.amazon.peru.brazilcli' version '1.+'
  }
- 
+
  apply from: file("${rootDir}/build-resources.gradle")
-@@ -21,7 +22,10 @@ allprojects {
+-allprojects {
++allprojects { project ->
+     apply plugin: 'checkstyle'
      apply plugin: 'com.diffplug.spotless'
      apply plugin: 'com.github.jk1.dependency-license-report'
- 
--    group = 'org.opensearch.dataprepper'
-+    group = 'com.amazon.osi'
++    apply plugin: 'maven-publish'
 +
-+    def buildId = brazilContext.packageBuildId("OsiDataPrepper")
-+    version = "2.7.${buildId}"
- 
++    group = 'com.amazon.osi'
+
+-    group = 'org.opensearch.dataprepper'
++    def buildId = brazilContext.packageBuildId("OsiDataPrepper-2.x")
++    version = "2.x.${buildId}"
+
      ext {
          mavenPublicationRootFile = file("${rootProject.buildDir}/m2")
-@@ -251,7 +255,9 @@ configure(mavenArtifactProjects) {
-     publishing {
-         repositories {
-             maven {
--                url "file://${mavenPublicationRootFile.absolutePath}"
-+                name = "wireRepo"
-+                url = wirePackageRepositoryUrl
-+                allowInsecureProtocol = true
-             }
-         }
-         publications {
-@@ -278,6 +284,7 @@ configure(mavenArtifactProjects) {
-                         url = 'https://github.com/opensearch-project/data-prepper'
-                     }
-                 }
-+
-             }
-         }
+@@ -44,11 +49,29 @@ allprojects {
+     checkstyle {
+         toolVersion = '10.12.3'
      }
-@@ -326,4 +333,22 @@ task generateThirdPartyReport(type: Copy) {
++
++    project.plugins.withType(JavaPlugin).configureEach {
++        // Apply publishing configuration only to Java projects listed in mavenArtifactProjects
++        project.publishing {
++            publications {
++                mavenJava(MavenPublication) {
++                    from components.findByName("java") ?: project.components.findByName("javaLibrary")
++                }
++            }
++            repositories {
++                maven {
++                    name = "wireRepo"
++                    url = project.wirePackageRepositoryUrl
++                    allowInsecureProtocol = true
++                }
++            }
++        }
++    }
+ }
+
++
+ subprojects {
+     apply plugin: 'java'
+-    apply plugin: 'maven-publish'
+     apply plugin: 'jacoco'
+
+     java {
+@@ -249,11 +272,6 @@ configure(mavenArtifactProjects) {
+     }
+
+     publishing {
+-        repositories {
+-            maven {
+-                url "file://${mavenPublicationRootFile.absolutePath}"
+-            }
+-        }
+         publications {
+             maven(MavenPublication) {
+                 from components.java
+@@ -326,4 +344,19 @@ task generateThirdPartyReport(type: Copy) {
      include 'THIRD-PARTY-NOTICES.txt'
      rename 'THIRD-PARTY-NOTICES.txt', 'THIRD-PARTY'
      generateThirdPartyReport.dependsOn(generateLicenseReport)
@@ -50,19 +77,16 @@ index 70ce138b9..564a14121 100644
 +}
 +
 +task release {
-+    // Define the subprojects you want to publish
-+    def subprojectsToPublish = [
-+        'data-prepper-api',
-+        'data-prepper-core',
-+        'data-prepper-expression',
-+        'data-prepper-logstash-configuration',
-+        'data-prepper-main',
-+        'data-prepper-plugins'
-+    ]
 +
-+    // Configure this task to depend on assemble and publish tasks of the specified subprojects
-+    subprojectsToPublish.each { subprojectName ->
-+        dependsOn "${subprojectName}:assemble"
-+        dependsOn "${subprojectName}:publish"
++}
++
++release.dependsOn {
++    // Dynamically determine the tasks to depend on
++    def tasksToDependOn = []
++    mavenArtifactProjects.each { project ->
++        tasksToDependOn << "${project.path}:assemble"
++        tasksToDependOn << "${project.path}:publish"
 +    }
++    // Return the list of task paths
++    return tasksToDependOn
 +}

@@ -1,17 +1,17 @@
 diff --git a/settings.gradle b/settings.gradle
-index b9f089c65..3ff82e2ea 100644
+index b9f089c65..0898c70a2 100644
 --- a/settings.gradle
 +++ b/settings.gradle
 @@ -4,23 +4,9 @@
   */
-
+ 
  pluginManagement {
 -    repositories {
 -        mavenCentral()
 -        gradlePluginPortal()
 -    }
  }
-
+ 
  dependencyResolutionManagement {
 -    repositories {
 -        mavenCentral()
@@ -24,7 +24,7 @@ index b9f089c65..3ff82e2ea 100644
 -        }
 -    }
  }
-
+ 
  rootProject.name = 'opensearch-data-prepper'
 @@ -113,7 +99,6 @@ include 'data-prepper-plugins:blocking-buffer'
  include 'data-prepper-plugins:http-source'

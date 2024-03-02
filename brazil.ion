@@ -2,7 +2,7 @@
 
 common::{
     name : "OsiDataPrepper",
-    major_version : "1.0",
+    major_version : "2",
 
     // Specifies how this source package relates to others.
     dependencies : {
@@ -16,17 +16,18 @@ common::{
         // Build-time dependencies
         build_after : [
             "PeruGradle",
-            "OsiDataPrepperExternalDependencies"
+            "OsiDataPrepperConfluentDependencies"
         ],
     },
 
     // Specifies how to build the package.
     build : {
         command : "build-tools/bin/custom-build",
-        outputs : {
-            public_dir : "./build",
-            cleaned : ["build"],
+        outputs: {
+            public_dir: null,
+            private_dir: null
         },
+        cleaned: [],
         env : {
             PATH : [
                 (farm "PeruGradle" "bin"), // farm operator runs brazil-farm to install a package
@@ -34,9 +35,8 @@ common::{
             ],
         },
         sequences: {
-            name: "OsiDataPrepper",
+            name: "OsiDataPrepper-2.x",
             strategy: "vsr",
         }
-
     },
 }
