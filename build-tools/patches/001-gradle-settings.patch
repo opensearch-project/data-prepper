@@ -1,18 +1,19 @@
 diff --git a/settings.gradle b/settings.gradle
-index b9f089c65..0898c70a2 100644
+index 2824ecff2..8683be3b3 100644
 --- a/settings.gradle
 +++ b/settings.gradle
-@@ -4,23 +4,9 @@
+@@ -3,26 +3,6 @@
+  * SPDX-License-Identifier: Apache-2.0
   */
  
- pluginManagement {
+-pluginManagement {
 -    repositories {
 -        mavenCentral()
 -        gradlePluginPortal()
 -    }
- }
- 
- dependencyResolutionManagement {
+-}
+-
+-dependencyResolutionManagement {
 -    repositories {
 -        mavenCentral()
 -        maven {
@@ -23,14 +24,13 @@ index b9f089c65..0898c70a2 100644
 -            content { includeGroup 'com.github.fge' }
 -        }
 -    }
- }
- 
+-}
+-
  rootProject.name = 'opensearch-data-prepper'
-@@ -113,7 +99,6 @@ include 'data-prepper-plugins:blocking-buffer'
- include 'data-prepper-plugins:http-source'
- include 'data-prepper-plugins:drop-events-processor'
- include 'data-prepper-plugins:key-value-processor'
--include 'data-prepper-plugins:type-conversion-processor'
- include 'data-prepper-plugins:mutate-event-processors'
- include 'data-prepper-plugins:geoip-processor'
- include 'data-prepper-plugins:grok-processor'
+ 
+ dependencyResolutionManagement {
+@@ -168,4 +148,3 @@ include 'data-prepper-plugins:decompress-processor'
+ include 'data-prepper-plugins:split-event-processor'
+ include 'data-prepper-plugins:http-common'
+ include 'data-prepper-plugins:flatten-processor'
+-
