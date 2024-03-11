@@ -5,7 +5,7 @@ index 2824ecff2..8683be3b3 100644
 @@ -3,26 +3,6 @@
   * SPDX-License-Identifier: Apache-2.0
   */
- 
+
 -pluginManagement {
 -    repositories {
 -        mavenCentral()
@@ -27,10 +27,5 @@ index 2824ecff2..8683be3b3 100644
 -}
 -
  rootProject.name = 'opensearch-data-prepper'
- 
+
  dependencyResolutionManagement {
-@@ -168,4 +148,3 @@ include 'data-prepper-plugins:decompress-processor'
- include 'data-prepper-plugins:split-event-processor'
- include 'data-prepper-plugins:http-common'
- include 'data-prepper-plugins:flatten-processor'
--

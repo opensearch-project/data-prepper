@@ -8,18 +8,18 @@ index 8b885061f..c9c357321 100644
      id 'io.spring.dependency-management' version '1.1.0'
 +    id 'software.amazon.peru.brazilcli' version '1.+'
  }
- 
+
  apply from: file("${rootDir}/build-resources.gradle")
 @@ -22,7 +23,10 @@ allprojects {
      apply plugin: 'com.github.jk1.dependency-license-report'
      apply plugin: 'maven-publish'
- 
+
 -    group = 'org.opensearch.dataprepper'
 +    group = 'com.amazon.osi'
 +
 +    def buildId = brazilContext.packageBuildId("OsiDataPrepper-2.x")
 +    version = "2.x.${buildId}"
- 
+
      ext {
          mavenPublicationRootFile = file("${rootProject.buildDir}/m2")
 @@ -51,7 +55,9 @@ allprojects {
@@ -33,10 +33,3 @@ index 8b885061f..c9c357321 100644
                  }
              }
              publications {
-@@ -374,4 +380,4 @@ coreProjects.each { coreProject ->
-     // Add these tasks as dependencies of the release task
-     release.dependsOn assembleTasks
-     release.dependsOn publishTasks
--}
-\ No newline at end of file
-+}
