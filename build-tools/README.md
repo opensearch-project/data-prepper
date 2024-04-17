@@ -7,8 +7,8 @@ CodeCommit. In order to set up codecommit,
 
 shell
 ```
-ada credentials update --account=701817888140 --provider=isengard --role=Admin --once
-git remote add codecommit codecommit::us-west-2://ModifiedDataPrepper
+ada credentials update --account=730335367152 --provider=isengard --role=Admin --once
+git remote add codecommit codecommit::us-west-2://OsiDataPrepper
 ```
 
 This directory along with brazil.ion have been manually added
