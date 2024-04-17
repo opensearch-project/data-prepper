@@ -1,5 +1,5 @@
 diff --git a/build.gradle b/build.gradle
-index 8b885061f..c9c357321 100644
+index 3e508098a..078f8688f 100644
 --- a/build.gradle
 +++ b/build.gradle
 @@ -13,6 +13,7 @@ buildscript {
@@ -8,28 +8,5 @@ index 8b885061f..c9c357321 100644
      id 'io.spring.dependency-management' version '1.1.0'
 +    id 'software.amazon.peru.brazilcli' version '1.+'
  }
-
+ 
  apply from: file("${rootDir}/build-resources.gradle")
-@@ -22,7 +23,10 @@ allprojects {
-     apply plugin: 'com.github.jk1.dependency-license-report'
-     apply plugin: 'maven-publish'
-
--    group = 'org.opensearch.dataprepper'
-+    group = 'com.amazon.osi'
-+
-+    def buildId = brazilContext.packageBuildId("OsiDataPrepper-2.x")
-+    version = "2.x.${buildId}"
-
-     ext {
-         mavenPublicationRootFile = file("${rootProject.buildDir}/m2")
-@@ -51,7 +55,9 @@ allprojects {
-         project.publishing {
-             repositories {
-                 maven {
--                    url "file://${mavenPublicationRootFile.absolutePath}"
-+                    name = "wireRepo"
-+                    url = project.wirePackageRepositoryUrl
-+                    allowInsecureProtocol = true
-                 }
-             }
-             publications {

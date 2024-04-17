@@ -11,6 +11,8 @@ set -o pipefail
 PROPERTIES_FILE=gradle.properties
 VERSION=$(grep "^version=" "$PROPERTIES_FILE" | cut -d'=' -f2)
 PATCHES_DIR="build-tools/patches"
+OVERRIDES_DIR="build-tools/overrides"
+GRADLE_CONVENTIONS_DIR="buildSrc/src/main/groovy/"
 
 apply_patches() {
     if [[ -f ./.patches_applied ]]; then
@@ -60,6 +62,10 @@ revert_patches() {
     rm .patches_applied
 }
 
+copy_publish_convention() {
+  cp -f "${OVERRIDES_DIR}/data-prepper.publish.gradle" "$GRADLE_CONVENTIONS_DIR"
+}
+
 target=$1
 
 rm -f ./gradlew
@@ -69,6 +75,7 @@ mkdir -p build
 rm -f ./gradlew
 rm -f ./gradlew.bat
 apply_patches
+copy_publish_convention
 run-gradlew "${@}"
 
 if [[ $target == "clean" ]]; then
