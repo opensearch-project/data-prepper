@@ -1,0 +1,13 @@
+diff --git a/data-prepper-plugins/build.gradle b/data-prepper-plugins/build.gradle
+index 6e60c970c..196582347 100644
+--- a/data-prepper-plugins/build.gradle
++++ b/data-prepper-plugins/build.gradle
+@@ -7,7 +7,7 @@ plugins {
+     id 'java-library'
+ }
+ 
+-subprojects {
++allprojects {
+     apply plugin: 'data-prepper.publish'
+     group = 'org.opensearch.dataprepper.plugins'
+ }
