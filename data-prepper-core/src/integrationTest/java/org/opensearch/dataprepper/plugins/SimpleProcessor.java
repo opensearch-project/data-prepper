@@ -9,7 +9,6 @@ import org.opensearch.dataprepper.model.annotations.DataPrepperPlugin;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPluginConstructor;
 import org.opensearch.dataprepper.model.event.Event;
 import org.opensearch.dataprepper.model.event.EventKey;
-import org.opensearch.dataprepper.model.event.EventKeyFactory;
 import org.opensearch.dataprepper.model.processor.Processor;
 import org.opensearch.dataprepper.model.record.Record;
 
@@ -22,10 +21,8 @@ public class SimpleProcessor implements Processor<Record<Event>, Record<Event>> 
     int count = 0;
 
     @DataPrepperPluginConstructor
-    public SimpleProcessor(
-            final SimpleProcessorConfig simpleProcessorConfig,
-            final EventKeyFactory eventKeyFactory) {
-        eventKey1 = eventKeyFactory.createEventKey(simpleProcessorConfig.getKey1());
+    public SimpleProcessor(final SimpleProcessorConfig simpleProcessorConfig) {
+        eventKey1 = simpleProcessorConfig.getKey1();
         valuePrefix1 = simpleProcessorConfig.getValuePrefix1();
     }
 
