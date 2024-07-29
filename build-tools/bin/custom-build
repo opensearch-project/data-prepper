@@ -14,6 +14,18 @@ PATCHES_DIR="build-tools/patches"
 OVERRIDES_DIR="build-tools/overrides"
 GRADLE_CONVENTIONS_DIR="buildSrc/src/main/groovy/"
 
+set_gradle_version() {
+    if [[ -f ./gradle-version ]]; then
+        echo "Gradle version is already `cat ./gradle-version`"
+        return 0
+    fi
+
+    gradle_version=`grep -i ^distributionUrl gradle/wrapper/gradle-wrapper.properties | cut -d'=' -f2 | grep -o '[^/]*$' | cut -d'-' -f2`
+
+    echo "Using Gradle version ${gradle_version}"
+    echo "${gradle_version}" > gradle-version
+}
+
 apply_patches() {
     if [[ -f ./.patches_applied ]]; then
         echo "Patches already applied"
@@ -70,7 +82,7 @@ target=$1
 
 rm -f ./gradlew
 rm -f ./gradlew.bat
-echo 8.5 > gradle-version
+set_gradle_version
 mkdir -p build
 rm -f ./gradlew
 rm -f ./gradlew.bat
