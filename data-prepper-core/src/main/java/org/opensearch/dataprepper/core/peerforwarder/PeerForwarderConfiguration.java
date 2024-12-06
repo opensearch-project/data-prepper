@@ -391,7 +391,7 @@ public class PeerForwarderConfiguration {
             if (StringUtils.isNotEmpty(acmCertificateArn)) {
                 this.acmCertificateArn = acmCertificateArn;
             } else {
-                throw new IllegalArgumentException("ACM certificate ARN cannot be empty if ACM certificate is ued for SSL.");
+                throw new IllegalArgumentException("ACM certificate ARN cannot be empty if ACM certificate is used for SSL.");
             }
         }
     }
@@ -402,7 +402,7 @@ public class PeerForwarderConfiguration {
                 this.acmPrivateKeyPassword = acmPrivateKeyPassword;
             }
             else {
-                throw new IllegalArgumentException("ACM Private Key Password cannot be null or empty if ACM certificate is ued for SSL");
+                throw new IllegalArgumentException("You must provide an ACM private key password when using an ACM certificate for SSL.");
             }
         }
     }
