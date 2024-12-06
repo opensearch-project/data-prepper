@@ -1,0 +1,4 @@
+ssl: true
+use_acm_certificate_for_ssl: true
+acm_private_key_password: "acm_private_key_password"
+aws_region: "aws_region"
