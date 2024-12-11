@@ -7,7 +7,7 @@ package org.opensearch.dataprepper.core.pipeline.server;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonProperty;
-import io.micrometer.common.util.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 
 /**
  * Configuration class for Core API HTTP Basic authentication
