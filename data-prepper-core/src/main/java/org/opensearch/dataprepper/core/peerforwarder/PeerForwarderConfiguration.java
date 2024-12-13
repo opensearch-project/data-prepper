@@ -398,11 +398,11 @@ public class PeerForwarderConfiguration {
 
     private void setAcmPrivateKeyPassword(final String acmPrivateKeyPassword) {
         if (useAcmCertificateForSsl) {
-            if (StringUtils.isNotEmpty(acmPrivateKeyPassword)) {
+            if (acmPrivateKeyPassword == null || StringUtils.isNotEmpty(acmPrivateKeyPassword)) {
                 this.acmPrivateKeyPassword = acmPrivateKeyPassword;
             }
             else {
-                throw new IllegalArgumentException("You must provide an ACM private key password when using an ACM certificate for SSL.");
+                throw new IllegalArgumentException("ACM private key password cannot be an empty string.");
             }
         }
     }
