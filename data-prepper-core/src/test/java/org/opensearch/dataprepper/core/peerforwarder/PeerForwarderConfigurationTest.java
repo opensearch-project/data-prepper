@@ -26,6 +26,7 @@ import java.util.Set;
 
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.opensearch.dataprepper.core.peerforwarder.PeerForwarderConfiguration.DEFAULT_DRAIN_TIMEOUT;
 import static org.opensearch.dataprepper.core.peerforwarder.PeerForwarderConfiguration.DEFAULT_FORWARDING_BATCH_TIMEOUT;
@@ -171,8 +172,9 @@ class PeerForwarderConfigurationTest {
     }
 
     @Test
-    void test_with_ssl_required_cannot_have_null_acm_arn_or_null_acm_private_key_file_password() {
+    void test_with_ssl_required_cannot_have_null_acm_arn_or_empty_acm_private_key_file_password() {
         assertThrows(ValueInstantiationException.class, () -> makeConfig(TestDataProvider.INVALID_PEER_FORWARDER_WITH_SSL_REQUIRED_CONFIG_FILE_NO_ARN));
+        assertDoesNotThrow(() -> makeConfig(TestDataProvider.INVALID_PEER_FORWARDER_WITH_SSL_REQUIRED_CONFIG_FILE_NO_ACM_PASSWORD));
         assertThrows(ValueInstantiationException.class, () -> makeConfig(TestDataProvider.INVALID_PEER_FORWARDER_WITH_SSL_REQUIRED_CONFIG_FILE_EMPTY_ACM_PASSWORD));
     }
 
