@@ -174,8 +174,12 @@ class PeerForwarderConfigurationTest {
     @Test
     void test_with_ssl_required_cannot_have_null_acm_arn_or_empty_acm_private_key_file_password() {
         assertThrows(ValueInstantiationException.class, () -> makeConfig(TestDataProvider.INVALID_PEER_FORWARDER_WITH_SSL_REQUIRED_CONFIG_FILE_NO_ARN));
-        assertDoesNotThrow(() -> makeConfig(TestDataProvider.VALID_PEER_FORWARDER_WITH_SSL_REQUIRED_CONFIG_FILE_NO_ACM_PASSWORD));
         assertThrows(ValueInstantiationException.class, () -> makeConfig(TestDataProvider.INVALID_PEER_FORWARDER_WITH_SSL_REQUIRED_CONFIG_FILE_EMPTY_ACM_PASSWORD));
+    }
+
+    @Test
+    void test_with_ssl_required_can_have_null_acm_private_key_file_password() {
+        assertDoesNotThrow(() -> makeConfig(TestDataProvider.VALID_PEER_FORWARDER_WITH_SSL_REQUIRED_CONFIG_FILE_NO_ACM_PASSWORD));
     }
 
     @Test
