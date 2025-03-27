@@ -1,0 +1,19 @@
+diff --git a/performance-test/build.gradle b/performance-test/build.gradle
+index c99801645..80ca16dd3 100644
+--- a/performance-test/build.gradle
++++ b/performance-test/build.gradle
+@@ -3,6 +3,14 @@
+  * SPDX-License-Identifier: Apache-2.0
+  */
+ 
++buildscript {
++    configurations {
++        classpath {
++            exclude group: 'org.apache.logging.log4j', module: 'log4j-core'
++        }
++    }
++}
++
+ plugins {
+     id 'java'
+     id 'io.gatling.gradle' version '3.10.4'
