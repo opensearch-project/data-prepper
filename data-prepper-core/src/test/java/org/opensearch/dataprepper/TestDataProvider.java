@@ -74,6 +74,10 @@ public class TestDataProvider {
     public static final String INVALID_PEER_FORWARDER_WITH_SSL_REQUIRED_CONFIG_FILE_NO_ARN = "src/test/resources/invalid_peer_forwarder_with_ssl_required_config_file_no_arn.yml";
     public static final String  VALID_PEER_FORWARDER_WITH_SSL_REQUIRED_CONFIG_FILE_NO_ACM_PASSWORD = "src/test/resources/valid_peer_forwarder_with_ssl_required_config_file_no_acm_password.yml";
     public static final String  INVALID_PEER_FORWARDER_WITH_SSL_REQUIRED_CONFIG_FILE_EMPTY_ACM_PASSWORD = "src/test/resources/invalid_peer_forwarder_with_ssl_required_config_file_empty_acm_password.yml";
+    public static final String VALID_ZERO_BUFFER_SINGLE_THREAD_CONFIG_FILE = "src/test/resources/valid_zero_buffer_single_thread.yml";
+    public static final String INVALID_ZERO_BUFFER_MULTIPLE_THREADS_CONFIG_FILE = "src/test/resources/invalid_zero_buffer_multiple_threads.yml";
+    public static final String INVALID_ZERO_BUFFER_WITH_SINGLE_THREAD_PROCESSOR_CONFIG_FILE = "src/test/resources/invalid_zero_buffer_with_single_thread_processor.yml";
+    public static final String INVALID_ZERO_BUFFER_MULTIPLE_THREADS_NO_SINGLE_THREAD_PROCESSORS_CONFIG_FILE = "src/test/resources/invalid_zero_buffer_multiple_threads_no_single_thread_processors.yml";
     public static Set<String> VALID_MULTIPLE_PIPELINE_NAMES = new HashSet<>(Arrays.asList("test-pipeline-1",
             "test-pipeline-2", "test-pipeline-3"));
 }
