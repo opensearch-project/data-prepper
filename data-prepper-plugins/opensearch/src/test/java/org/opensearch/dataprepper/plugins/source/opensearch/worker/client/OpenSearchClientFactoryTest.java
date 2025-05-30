@@ -431,7 +431,7 @@ public class OpenSearchClientFactoryTest {
             trustStoreProviderMockedStatic.verify(() -> TrustStoreProvider.createTrustManager(any(Path.class)), never());
         }
     }
-
+    
     @Test
     void createSdkAsyncHttpClient_with_insecure_configuration_and_no_cert_path_trusts_all_managers() {
         when(connectionConfiguration.getCertPath()).thenReturn(null);
