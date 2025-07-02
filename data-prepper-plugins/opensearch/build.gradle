@@ -47,6 +47,7 @@ dependencies {
     testImplementation 'net.bytebuddy:byte-buddy-agent:1.15.11'
     testImplementation testLibs.slf4j.simple
     testImplementation 'org.wiremock:wiremock:3.10.0'
+    testImplementation project(path: ':data-prepper-test:test-common')
 }
 
 sourceSets {
