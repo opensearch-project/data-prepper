@@ -1,11 +1,11 @@
 diff --git a/settings.gradle b/settings.gradle
-index 2824ecff2..8683be3b3 100644
+index 06dc14da8..4d2d58edc 100644
 --- a/settings.gradle
 +++ b/settings.gradle
 @@ -3,26 +3,6 @@
   * SPDX-License-Identifier: Apache-2.0
   */
-
+ 
 -pluginManagement {
 -    repositories {
 -        mavenCentral()
@@ -27,5 +27,13 @@ index 2824ecff2..8683be3b3 100644
 -}
 -
  rootProject.name = 'opensearch-data-prepper'
-
+ 
  dependencyResolutionManagement {
+@@ -97,6 +77,7 @@ dependencyResolutionManagement {
+     }
+ }
+ 
++include 'osi-data-prepper-all-dependencies'
+ include 'data-prepper-api'
+ include 'data-prepper-plugins'
+ include 'data-prepper-event'

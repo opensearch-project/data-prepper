@@ -1,0 +1,21 @@
+import com.amazon.fizzydrpepper.gradle.DependencyExtractor
+
+plugins {
+    id 'java'
+    id 'data-prepper.publish'
+}
+
+/**
+ * This is a special project that directly has all dependencies from
+ * open-source Data Prepper projects. As such, it will generate a POM
+ * with the correct versions.
+ */
+
+afterEvaluate {
+    def coordsList = DependencyExtractor.flattenDependencies(
+            project(':data-prepper-main').configurations.runtimeClasspath.resolvedConfiguration
+    )
+    dependencies {
+        coordsList.each { implementation it }
+    }
+}
