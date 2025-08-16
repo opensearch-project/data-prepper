@@ -12,10 +12,22 @@ plugins {
  */
 
 afterEvaluate {
-    def coordsList = DependencyExtractor.flattenDependencies(
+    def dependencyDescriptors = DependencyExtractor.flattenDependencies(
             project(':data-prepper-main').configurations.runtimeClasspath.resolvedConfiguration
     )
     dependencies {
-        coordsList.each { implementation it }
+        dependencyDescriptors.each { dep ->
+            if (dep.type == 'jar') {
+                dependencies.implementation "${dep.group}:${dep.name}:${dep.version}"
+            } else if (dep.type == 'pom') {
+                dependencies.constraints {
+                    platform("${dep.group}:${dep.name}:${dep.version}")
+                }
+            }
+        }
     }
+}
+
+tasks.register('release') {
+    dependsOn tasks.publish
 }
