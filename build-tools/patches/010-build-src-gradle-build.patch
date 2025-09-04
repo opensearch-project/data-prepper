@@ -1,21 +1,19 @@
 diff --git a/buildSrc/build.gradle b/buildSrc/build.gradle
-index 3dccc8237..70d2cbe42 100644
+index d54585f62..942021324 100644
 --- a/buildSrc/build.gradle
 +++ b/buildSrc/build.gradle
-@@ -10,9 +10,23 @@ plugins {
+@@ -9,10 +9,19 @@ plugins {
+     id 'groovy-gradle-plugin'
  }
  
- repositories {
-+    mavenCentral()
-     gradlePluginPortal()
- }
- 
+-repositories {
+-    gradlePluginPortal()
 +java {
 +    toolchain {
 +        languageVersion = JavaLanguageVersion.current()
 +    }
-+}
-+
+ }
+ 
  dependencies {
      implementation('me.champeau.jmh:me.champeau.jmh.gradle.plugin:0.7.2')
 +    testImplementation 'org.mockito:mockito-core:5.12.0'
