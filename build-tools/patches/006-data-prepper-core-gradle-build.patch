@@ -1,0 +1,17 @@
+diff --git a/data-prepper-core/build.gradle b/data-prepper-core/build.gradle
+index 8da044273..f773d4d91 100644
+--- a/data-prepper-core/build.gradle
++++ b/data-prepper-core/build.gradle
+@@ -7,7 +7,11 @@ plugins {
+     id 'data-prepper.publish'
+ }
+ 
+-def dataPrepperVersion = version
++def dataPrepperVersion = {
++    def props = new Properties()
++    rootProject.file('gradle.properties').withInputStream { props.load(it) }
++    return props.getProperty('version')
++}()
+ def generatedSourcesDir = "${project.buildDir}/generated/sources/version/java"
+ 
+ sourceSets {
