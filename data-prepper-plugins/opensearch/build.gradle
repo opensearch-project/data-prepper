@@ -48,7 +48,7 @@ dependencies {
     testImplementation testLibs.slf4j.simple
     testImplementation 'org.wiremock:wiremock:3.10.0'
     testImplementation project(path: ':data-prepper-test:test-common')
-    testImplementation 'org.wiremock:wiremock:3.10.0'
+    testImplementation 'org.wiremock:wiremock:3.13.2'
 }
 
 sourceSets {
