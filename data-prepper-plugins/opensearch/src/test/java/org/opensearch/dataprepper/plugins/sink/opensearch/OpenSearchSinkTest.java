@@ -25,6 +25,9 @@ import org.opensearch.client.RestHighLevelClient;
 import org.opensearch.client.opensearch.OpenSearchClient;
 import org.opensearch.client.opensearch._types.ErrorResponse;
 import org.opensearch.client.opensearch._types.OpenSearchException;
+import org.opensearch.client.opensearch.indices.ExistsAliasRequest;
+import org.opensearch.client.opensearch.indices.OpenSearchIndicesClient;
+import org.opensearch.client.transport.endpoints.BooleanResponse;
 import org.opensearch.dataprepper.aws.api.AwsCredentialsSupplier;
 import org.opensearch.dataprepper.expression.ExpressionEvaluator;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
@@ -124,8 +127,14 @@ public class OpenSearchSinkTest {
     @Mock
     private PluginFactory pluginFactory;
 
+    @Mock
+    private OpenSearchIndicesClient openSearchIndicesClient;
+
     @BeforeEach
-    void setup() {
+    void setup() throws IOException {
+        lenient().when(openSearchClient.indices()).thenReturn(openSearchIndicesClient);
+        lenient().when(openSearchIndicesClient.existsAlias(any(ExistsAliasRequest.class))).thenReturn(new BooleanResponse(false));
+
         when(pipelineDescription.getPipelineName()).thenReturn(UUID.randomUUID().toString());
 
         final RetryConfiguration retryConfiguration = mock(RetryConfiguration.class);
@@ -249,6 +258,42 @@ public class OpenSearchSinkTest {
     }
 
     @Test
+    void initialize_switches_plain_raw_to_v2_without_detection_when_v2_alias_exists() throws IOException {
+        when(indexConfiguration.getIndexType()).thenReturn(IndexType.TRACE_ANALYTICS_RAW_PLAIN);
+        when(indexConfiguration.getIndexAlias()).thenReturn("otel-v1-apm-span");
+        when(openSearchIndicesClient.existsAlias(any(ExistsAliasRequest.class))).thenAnswer(invocation -> {
+            final ExistsAliasRequest request = invocation.getArgument(0);
+            return new BooleanResponse(request.name().equals(List.of("otel-v2-apm-span")));
+        });
+        final OpenSearchSink objectUnderTest = createObjectUnderTest();
+
+        final OpenSearchSinkConfiguration v2SinkConfiguration = mock(OpenSearchSinkConfiguration.class);
+        final IndexConfiguration v2IndexConfiguration = mock(IndexConfiguration.class);
+        when(v2SinkConfiguration.getIndexConfiguration()).thenReturn(v2IndexConfiguration);
+        final ConnectionConfiguration connectionConfiguration = openSearchSinkConfiguration.getConnectionConfiguration();
+        when(v2SinkConfiguration.getConnectionConfiguration()).thenReturn(connectionConfiguration);
+        when(v2IndexConfiguration.getIndexType()).thenReturn(IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2);
+        when(v2IndexConfiguration.getIndexAlias()).thenReturn("otel-v2-apm-span");
+        when(v2IndexConfiguration.getTemplateType()).thenReturn(TemplateType.INDEX_TEMPLATE);
+        when(indexManagerFactory.getIndexManager(eq(IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2), eq(openSearchClient), any(RestHighLevelClient.class),
+                eq(v2SinkConfiguration), any(TemplateStrategy.class), eq("otel-v2-apm-span")))
+                .thenReturn(indexManager);
+
+        try (final MockedConstruction<PluggableDataFormatDetector> detectors = mockConstruction(PluggableDataFormatDetector.class);
+             final MockedStatic<OpenSearchSinkConfiguration> sinkConfigurationMockedStatic = mockStatic(OpenSearchSinkConfiguration.class);
+             final MockedConstruction<BulkIngester> ignored = mockConstruction(BulkIngester.class)) {
+            sinkConfigurationMockedStatic.when(() -> OpenSearchSinkConfiguration.readOSConfig(
+                    openSearchSinkConfig, expressionEvaluator, IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2)).thenReturn(v2SinkConfiguration);
+            objectUnderTest.initialize();
+            assertThat(detectors.constructed(), empty());
+        }
+
+        assertThat(objectUnderTest.isReady(), equalTo(true));
+        assertThat(objectUnderTest.getIndexType(), equalTo(IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2));
+        verify(indexManager).setupIndex();
+    }
+
+    @Test
     void initialize_keeps_plain_raw_when_span_indices_are_not_parquet_primary() throws IOException {
         when(indexConfiguration.getIndexType()).thenReturn(IndexType.TRACE_ANALYTICS_RAW_PLAIN);
         when(indexConfiguration.getIndexAlias()).thenReturn("otel-v1-apm-span");
@@ -317,6 +362,7 @@ public class OpenSearchSinkTest {
             objectUnderTest.initialize();
             assertThat(detectors.constructed(), empty());
         }
+        verify(openSearchIndicesClient, never()).existsAlias(any(ExistsAliasRequest.class));
         assertThat(objectUnderTest.getIndexType(), equalTo(IndexType.CUSTOM));
     }
 
@@ -334,6 +380,7 @@ public class OpenSearchSinkTest {
             objectUnderTest.initialize();
             assertThat(detectors.constructed(), empty());
         }
+        verify(openSearchIndicesClient, never()).existsAlias(any(ExistsAliasRequest.class));
         assertThat(objectUnderTest.getIndexType(), equalTo(IndexType.TRACE_ANALYTICS_RAW_PLAIN));
     }
 
@@ -351,6 +398,7 @@ public class OpenSearchSinkTest {
             objectUnderTest.initialize();
             assertThat(detectors.constructed(), empty());
         }
+        verify(openSearchIndicesClient, never()).existsAlias(any(ExistsAliasRequest.class));
     }
 
     @Test

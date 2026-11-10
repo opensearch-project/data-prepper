@@ -12,6 +12,7 @@ package org.opensearch.dataprepper.plugins.sink.opensearch;
 import org.opensearch.client.RestHighLevelClient;
 import org.opensearch.client.opensearch.OpenSearchClient;
 import org.opensearch.client.opensearch._types.OpenSearchException;
+import org.opensearch.client.opensearch.indices.ExistsAliasRequest;
 import org.opensearch.client.transport.TransportOptions;
 import org.opensearch.dataprepper.aws.api.AwsCredentialsSupplier;
 import org.opensearch.dataprepper.expression.ExpressionEvaluator;
@@ -36,6 +37,7 @@ import org.opensearch.dataprepper.plugins.sink.opensearch.configuration.PullInde
 import org.opensearch.dataprepper.plugins.sink.opensearch.index.ClusterSettingsParser;
 import org.opensearch.dataprepper.plugins.sink.opensearch.index.CustomDocumentBuilderFactory;
 import org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexConfiguration;
+import org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexConstants;
 import org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexManager;
 import org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexManagerFactory;
 import org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexTemplateAPIWrapper;
@@ -158,6 +160,9 @@ public class OpenSearchSink extends AbstractSink<Record<Event>> {
             newOpenSearchSinkConfig -> openSearchClientRefresher.update((OpenSearchSinkConfig) newOpenSearchSinkConfig));
 
     final String configuredIndexAlias = openSearchSinkConfig.getIndexConfiguration().getIndexAlias();
+    if (indexType == IndexType.TRACE_ANALYTICS_RAW_PLAIN || indexType == IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2) {
+      LOG.info("Writing spans with index_type {} to alias {}", indexType.getValue(), configuredIndexAlias);
+    }
     final IndexTemplateAPIWrapper indexTemplateAPIWrapper = IndexTemplateAPIWrapperFactory.getWrapper(
             openSearchSinkConfig.getIndexConfiguration(), openSearchClient);
     final TemplateStrategy templateStrategy = openSearchSinkConfig.getIndexConfiguration().getTemplateType()
@@ -223,8 +228,10 @@ public class OpenSearchSink extends AbstractSink<Record<Event>> {
   }
 
   /**
-   * Switches trace-analytics-plain-raw to trace-analytics-plain-raw-v2 when its span indices use parquet as the
-   * primary data format. Those indices are append-only by default and reject the v1 span writes.
+   * Switches trace-analytics-plain-raw to trace-analytics-plain-raw-v2 when the v2 span alias already exists, or when
+   * the v1 span indices use parquet as the primary data format. Those indices are append-only by default and reject
+   * the v1 span writes. Once the v2 alias exists the sink keeps using it, so spans don't move back to v1 if the
+   * cluster defaults change.
    */
   private void maybeSelectPlainRawV2() throws IOException {
     final IndexConfiguration indexConfiguration = openSearchSinkConfig.getIndexConfiguration();
@@ -237,8 +244,15 @@ public class OpenSearchSink extends AbstractSink<Record<Event>> {
     }
 
     final String indexAlias = indexConfiguration.getIndexAlias();
+    final String v2IndexAlias = IndexConstants.TYPE_TO_DEFAULT_ALIAS.get(IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2);
     try {
-      if (!new PluggableDataFormatDetector(openSearchClient).isParquetPrimary(indexAlias)) {
+      if (openSearchClient.indices().existsAlias(new ExistsAliasRequest.Builder().name(v2IndexAlias).build()).value()) {
+        LOG.info("The {} alias exists, using index_type {} instead of {}",
+                v2IndexAlias, IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2.getValue(), indexType.getValue());
+      } else if (new PluggableDataFormatDetector(openSearchClient).isParquetPrimary(indexAlias)) {
+        LOG.info("The {} indices use parquet as the primary data format, using index_type {} instead of {}",
+                indexAlias, IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2.getValue(), indexType.getValue());
+      } else {
         return;
       }
     } catch (final OpenSearchException e) {
@@ -250,8 +264,6 @@ public class OpenSearchSink extends AbstractSink<Record<Event>> {
       return;
     }
 
-    LOG.info("The {} indices use parquet as the primary data format, using index_type {} instead of {}",
-            indexAlias, IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2.getValue(), indexType.getValue());
     openSearchSinkConfig = OpenSearchSinkConfiguration.readOSConfig(
             openSearchSinkConfiguration, expressionEvaluator, IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2);
     indexType = openSearchSinkConfig.getIndexConfiguration().getIndexType();
