@@ -41,7 +41,6 @@ public class PluggableDataFormatDetector {
     static final String CLUSTER_PLUGGABLE_FORMAT = "cluster.pluggable.dataformat";
     static final String CLUSTER_PRIMARY_DATA_FORMAT = "cluster.composite.primary_data_format";
     static final String CLUSTER_PLUGGABLE_ALLOWLIST = "cluster.pluggable.dataformat.restrict.allowlist";
-    static final String PLUGGABLE_FEATURE_FLAG = "opensearch.experimental.feature.pluggable.dataformat.enabled";
     static final String COMPOSITE = "composite";
     static final String PARQUET = "parquet";
 
@@ -56,19 +55,18 @@ public class PluggableDataFormatDetector {
 
     /**
      * Checks the settings of the alias's write index if it exists. Otherwise checks the cluster
-     * defaults that the first index created for the alias would get.
+     * defaults that a new index gets.
+     *
+     * <p>The pluggable data format feature flag is not checked: a flag set as a JVM system property reads as false
+     * over REST, and a parquet answer on a cluster that doesn't need it only selects an index type that still works.
+     * OpenSearch skips the cluster defaults for indices whose name starts with a prefix in the restrict allowlist. The
+     * alias is tested against those prefixes, since every index the sink creates for it starts with the alias.
      *
      * @param indexAlias The index alias
      * @return Whether the indices use a pluggable data format with parquet as the primary format
      * @throws IOException An exception reading from OpenSearch.
      */
     public boolean isParquetPrimary(final String indexAlias) throws IOException {
-        // OpenSearch ignores the pluggable data format settings, on existing and new indices, when this flag is off.
-        final JsonNode cluster = getJson("/_cluster/settings", FLAT_SETTINGS_WITH_DEFAULTS);
-        if ("false".equals(setting(cluster, PLUGGABLE_FEATURE_FLAG, "transient", "persistent", "defaults"))) {
-            return false;
-        }
-
         final Optional<String> writeIndex = findWriteIndex(indexAlias);
         if (writeIndex.isPresent()) {
             final JsonNode index = getJson("/" + writeIndex.get() + "/_settings", FLAT_SETTINGS_WITH_DEFAULTS).path(writeIndex.get());
@@ -78,8 +76,8 @@ public class PluggableDataFormatDetector {
                     setting(index, INDEX_PRIMARY_DATA_FORMAT, "settings", "defaults"));
         }
 
-        // Mirrors how index creation applies the cluster defaults to the first index the sink creates.
-        if (isAllowlisted(indexAlias + IsmPolicyManagement.DEFAULT_INDEX_SUFFIX, cluster)) {
+        final JsonNode cluster = getJson("/_cluster/settings", FLAT_SETTINGS_WITH_DEFAULTS);
+        if (isAllowlisted(indexAlias, cluster)) {
             return false;
         }
         return isParquetPrimary(
@@ -122,12 +120,12 @@ public class PluggableDataFormatDetector {
         return Optional.empty();
     }
 
-    private static boolean isAllowlisted(final String indexName, final JsonNode cluster) {
+    private static boolean isAllowlisted(final String indexAlias, final JsonNode cluster) {
         for (final String section : new String[] {"transient", "persistent", "defaults"}) {
             final JsonNode allowlist = cluster.path(section).path(CLUSTER_PLUGGABLE_ALLOWLIST);
-            if (!allowlist.isMissingNode()) {
+            if (allowlist.isArray()) {
                 for (final JsonNode prefix : allowlist) {
-                    if (indexName.startsWith(prefix.asText())) {
+                    if (indexAlias.startsWith(prefix.asText())) {
                         return true;
                     }
                 }

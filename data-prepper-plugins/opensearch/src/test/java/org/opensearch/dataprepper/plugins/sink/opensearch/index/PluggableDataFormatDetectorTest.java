@@ -47,8 +47,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.dataprepper.plugins.sink.opensearch.index.ComponentTemplateAPIWrapperTest.toJsonData;
 
@@ -135,6 +133,7 @@ class PluggableDataFormatDetectorTest {
 
     @Test
     void returns_false_for_cluster_without_pluggable_data_formats() throws IOException {
+        givenNoExistingIndex();
         givenClusterSettings("", "\"cluster.pluggable.dataformat.enabled\":\"false\",\"cluster.pluggable.dataformat\":\"\","
                 + "\"opensearch.experimental.feature.pluggable.dataformat.enabled\":\"false\"");
 
@@ -167,28 +166,48 @@ class PluggableDataFormatDetectorTest {
     }
 
     @Test
-    void returns_false_when_feature_flag_is_disabled() throws IOException {
+    void ignores_feature_flag_reported_as_false_for_new_indices() throws IOException {
+        givenNoExistingIndex();
         givenClusterSettings("", parquetClusterDefaults()
                 .replace("\"opensearch.experimental.feature.pluggable.dataformat.enabled\":\"true\"",
                         "\"opensearch.experimental.feature.pluggable.dataformat.enabled\":\"false\""));
 
+        assertThat(createObjectUnderTest().isParquetPrimary(ALIAS), equalTo(true));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"otel-v1-", "otel-v1-apm-span", "''"})
+    void returns_false_for_new_indices_when_allowlist_prefix_matches_alias(final String prefix) throws IOException {
+        givenNoExistingIndex();
+        givenClusterSettings("", parquetClusterDefaults().replace("\".kibana\"", "\"" + prefix + "\""));
+
         assertThat(createObjectUnderTest().isParquetPrimary(ALIAS), equalTo(false));
     }
 
     @Test
-    void returns_false_when_alias_matches_allowlist_prefix() throws IOException {
+    void returns_false_when_persistent_allowlist_overrides_default_allowlist() throws IOException {
         givenNoExistingIndex();
+        givenClusterSettings("\"cluster.pluggable.dataformat.restrict.allowlist\":[\"otel-\"]", parquetClusterDefaults());
+
+        assertThat(createObjectUnderTest().isParquetPrimary(ALIAS), equalTo(false));
+    }
+
+    @Test
+    void returns_true_for_new_indices_when_allowlist_prefix_does_not_match_alias() throws IOException {
+        givenNoExistingIndex();
+        givenClusterSettings("", parquetClusterDefaults().replace("\".kibana\"", "\"otel-v2-\""));
+
+        assertThat(createObjectUnderTest().isParquetPrimary(ALIAS), equalTo(true));
+    }
+
+    @Test
+    void ignores_allowlist_for_existing_write_index() throws IOException {
         givenClusterSettings("", parquetClusterDefaults().replace("\".kibana\"", "\"otel-v1-\""));
+        givenAlias(Map.of(WRITE_INDEX, true));
+        givenIndexSettings(WRITE_INDEX, "\"index.pluggable.dataformat.enabled\":\"true\",\"index.pluggable.dataformat\":\"parquet\"", "");
 
-        assertThat(createObjectUnderTest().isParquetPrimary(ALIAS), equalTo(false));
-    }
-
-    @Test
-    void returns_false_when_first_index_matches_allowlist_prefix_longer_than_alias() throws IOException {
-        givenNoExistingIndex();
-        givenClusterSettings("", parquetClusterDefaults().replace("\".kibana\"", "\"otel-v1-apm-span-0\""));
-
-        assertThat(createObjectUnderTest().isParquetPrimary(ALIAS), equalTo(false));
+        assertThat(createObjectUnderTest().isParquetPrimary(ALIAS), equalTo(true));
+        assertThat(requests, contains("/" + WRITE_INDEX + "/_settings {flat_settings=true, include_defaults=true}"));
     }
 
     @Test
@@ -199,17 +218,17 @@ class PluggableDataFormatDetectorTest {
                 + "\"index.composite.primary_data_format\":\"parquet\"", "");
 
         assertThat(createObjectUnderTest().isParquetPrimary(ALIAS), equalTo(true));
-        assertThat(requests, contains("/_cluster/settings {flat_settings=true, include_defaults=true}",
-                "/" + WRITE_INDEX + "/_settings {flat_settings=true, include_defaults=true}"));
+        assertThat(requests, contains("/" + WRITE_INDEX + "/_settings {flat_settings=true, include_defaults=true}"));
     }
 
     @Test
-    void returns_false_without_reading_index_settings_when_feature_flag_is_disabled() throws IOException {
+    void reads_existing_write_index_when_feature_flag_is_reported_as_false() throws IOException {
         givenClusterSettings("", "\"opensearch.experimental.feature.pluggable.dataformat.enabled\":\"false\"");
+        givenAlias(Map.of(WRITE_INDEX, true));
+        givenIndexSettings(WRITE_INDEX, "\"index.pluggable.dataformat.enabled\":\"true\",\"index.pluggable.dataformat\":\"parquet\"", "");
 
-        assertThat(createObjectUnderTest().isParquetPrimary(ALIAS), equalTo(false));
-        assertThat(requests, contains("/_cluster/settings {flat_settings=true, include_defaults=true}"));
-        verify(openSearchIndicesClient, never()).existsAlias(any(ExistsAliasRequest.class));
+        assertThat(createObjectUnderTest().isParquetPrimary(ALIAS), equalTo(true));
+        assertThat(requests, contains("/" + WRITE_INDEX + "/_settings {flat_settings=true, include_defaults=true}"));
     }
 
     @Test
@@ -219,7 +238,7 @@ class PluggableDataFormatDetectorTest {
         givenIndexSettings(WRITE_INDEX, "", "\"index.pluggable.dataformat.enabled\":\"false\",\"index.pluggable.dataformat\":\"\"");
 
         assertThat(createObjectUnderTest().isParquetPrimary(ALIAS), equalTo(false));
-        assertThat(requests.size(), equalTo(2));
+        assertThat(requests.size(), equalTo(1));
     }
 
     @Test
