@@ -41,10 +41,10 @@ class GcpPluginConfigTest {
     @Test
     void deserialize_default_block() throws IOException {
         final GcpPluginConfig objectUnderTest =
-                objectMapper.readValue("default:\n  project_id: p\n  auth_mode: adc\n", GcpPluginConfig.class);
+                objectMapper.readValue("default:\n  project_id: p\n  authentication:\n    adc:\n", GcpPluginConfig.class);
 
         assertThat(objectUnderTest.getDefaultConfig().getProjectId(), equalTo("p"));
-        assertThat(objectUnderTest.getDefaultConfig().getAuthMode(), equalTo(GcpAuthMode.ADC));
+        assertThat(objectUnderTest.getDefaultConfig().toCredentialsOptions().getAuthMode(), equalTo(GcpAuthMode.ADC));
         assertThat(VALIDATOR.validate(objectUnderTest).isEmpty(), is(true));
     }
 
@@ -56,12 +56,12 @@ class GcpPluginConfigTest {
     @Test
     void validate_cascades_into_default_block() throws IOException {
         final GcpPluginConfig objectUnderTest = objectMapper.readValue(
-                "default:\n  auth_mode: adc\n  client_email: sa@p.iam.gserviceaccount.com\n", GcpPluginConfig.class);
+                "default:\n  authentication: {}\n", GcpPluginConfig.class);
 
         final Set<ConstraintViolation<GcpPluginConfig>> violations = VALIDATOR.validate(objectUnderTest);
 
         assertThat(violations.size(), equalTo(1));
-        assertThat(violations.iterator().next().getMessage(), containsString("auth_mode adc"));
+        assertThat(violations.iterator().next().getMessage(), containsString("exactly one of service_account_key or adc"));
     }
 
     @Test

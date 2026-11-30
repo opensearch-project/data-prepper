@@ -13,16 +13,17 @@ package org.opensearch.dataprepper.gcp.api;
 import java.util.List;
 
 /**
- * The credentials validation rules shared by {@link GcpConfig} and {@link GcpCredentialsOptions}.
+ * The credentials validation rules shared by the {@code gcp:} configuration classes and {@link GcpCredentialsOptions}.
  */
 final class GcpCredentialsRules {
     static final String ADC_WITH_KEY_FIELDS =
-            "auth_mode adc cannot be combined with private_key, client_email or token_uri";
+            "adc authentication cannot be combined with private_key, client_email or token_uri";
     static final String KEY_FIELDS_WITHOUT_MODE =
-            "private_key, client_email and token_uri require auth_mode service_account_key";
+            "private_key, client_email and token_uri require service_account_key authentication";
     static final String INCOMPLETE_SERVICE_ACCOUNT_KEY =
-            "auth_mode service_account_key requires a non-blank private_key and client_email";
+            "service_account_key authentication requires a non-blank private_key and client_email";
     static final String INVALID_SCOPES = "scopes must not contain null or blank values";
+    static final String EXACTLY_ONE_AUTHENTICATION = "authentication must set exactly one of service_account_key or adc";
 
     private GcpCredentialsRules() {
     }

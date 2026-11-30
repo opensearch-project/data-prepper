@@ -10,45 +10,17 @@
 
 package org.opensearch.dataprepper.gcp.api;
 
-import com.fasterxml.jackson.annotation.JsonCreator;
-import com.fasterxml.jackson.annotation.JsonValue;
-
-import java.util.Arrays;
-import java.util.Map;
-import java.util.function.Function;
-import java.util.stream.Collectors;
-
 /**
- * How a plugin authenticates to Google Cloud.
+ * How a plugin authenticates to Google Cloud. In YAML this is chosen by the sub-block set under
+ * {@code gcp.authentication}.
  */
 public enum GcpAuthMode {
-    ADC("adc"),
-    SERVICE_ACCOUNT_KEY("service_account_key");
-
-    private static final Map<String, GcpAuthMode> OPTIONS_MAP = Arrays.stream(GcpAuthMode.values())
-            .collect(Collectors.toMap(GcpAuthMode::getOptionValue, Function.identity()));
-
-    private final String optionValue;
-
-    GcpAuthMode(final String optionValue) {
-        this.optionValue = optionValue;
-    }
-
     /**
-     * @return the value used in YAML configuration
+     * Application Default Credentials.
      */
-    @JsonValue
-    public String getOptionValue() {
-        return optionValue;
-    }
-
+    ADC,
     /**
-     * @param optionValue the value used in YAML configuration
-     * @return the matching mode, or null if the value is unknown. Data Prepper's enum deserialization rejects an
-     *         unknown value at startup and lists the valid values.
+     * A service account's private key.
      */
-    @JsonCreator
-    public static GcpAuthMode fromOptionValue(final String optionValue) {
-        return OPTIONS_MAP.get(optionValue);
-    }
+    SERVICE_ACCOUNT_KEY
 }

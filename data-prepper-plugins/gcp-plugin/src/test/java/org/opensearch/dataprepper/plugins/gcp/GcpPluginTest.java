@@ -73,8 +73,8 @@ class GcpPluginTest {
 
     private static String serviceAccountDefault(final String privateKey, final String tokenUri) {
         final String indentedKey = privateKey.replace("\n", "\\n");
-        return "default:\n  auth_mode: service_account_key\n  client_email: " + CLIENT_EMAIL + "\n"
-                + "  private_key: \"" + indentedKey + "\"\n  token_uri: " + tokenUri + "\n";
+        return "default:\n  authentication:\n    service_account_key:\n      client_email: " + CLIENT_EMAIL + "\n"
+                + "      private_key: \"" + indentedKey + "\"\n      token_uri: " + tokenUri + "\n";
     }
 
     private GcpCredentialsSupplier applyAndGetSupplier(final GcpPlugin objectUnderTest) {
@@ -97,7 +97,7 @@ class GcpPluginTest {
 
     @Test
     void apply_with_default_project_registers_supplier_returning_it() throws Exception {
-        final GcpPluginConfig config = readConfig("default:\n  project_id: configured-project\n  auth_mode: adc\n");
+        final GcpPluginConfig config = readConfig("default:\n  project_id: configured-project\n  authentication:\n    adc:\n");
 
         assertThat(applyAndGetSupplier(new GcpPlugin(config)).getDefaultProjectId(), equalTo(Optional.of("configured-project")));
     }

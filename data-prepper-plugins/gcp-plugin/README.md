@@ -25,7 +25,8 @@ extensions:
     configurations:
       default:
         project_id: my-project
-        auth_mode: adc
+        authentication:
+          adc:
 ```
 
 A plugin's `gcp:` block:
@@ -33,15 +34,28 @@ A plugin's `gcp:` block:
 ```yaml
 gcp:
   project_id: my-project
-  auth_mode: service_account_key       # or adc
-  client_email: sa@my-project.iam.gserviceaccount.com
-  private_key: ${{aws_secrets:sa-key:private_key}}
-  token_uri: https://oauth2.googleapis.com/token   # optional
   scopes: https://www.googleapis.com/auth/cloud-platform   # optional, list or single value
+  authentication:
+    service_account_key:
+      client_email: sa@my-project.iam.gserviceaccount.com
+      private_key: ${{aws_secrets:sa-key:private_key}}
+      token_uri: https://oauth2.googleapis.com/token   # optional
 ```
 
-* A plugin gets the credentials from its own `gcp:` block if that sets `auth_mode`. Otherwise it gets
-  `extensions.gcp.configurations.default` if that sets `auth_mode`. Otherwise it gets Application Default Credentials (ADC).
+or, for Application Default Credentials:
+
+```yaml
+gcp:
+  project_id: my-project
+  authentication:
+    adc:
+```
+
+`authentication` must set exactly one of `service_account_key` or `adc`. Leaving `authentication` out uses the
+extension default, then ADC.
+
+* A plugin gets the credentials from its own `gcp:` block if that sets `authentication`. Otherwise it gets
+  `extensions.gcp.configurations.default` if that sets `authentication`. Otherwise it gets Application Default Credentials (ADC).
 * `adc` covers `GOOGLE_APPLICATION_CREDENTIALS` (including Workload Identity Federation and
   `impersonated_service_account` files), gcloud user credentials, and the metadata server (GKE Workload Identity, GCE, Cloud Run).
 * `token_uri` must be `https://oauth2.googleapis.com` on the default port. This guard comes from the ml-commons
@@ -54,5 +68,5 @@ gcp:
   when the extension default uses `service_account_key`, where you should set `project_id` explicitly.
   The ADC project is looked up once and cached until restart, including when ADC is unavailable.
 * A `service_account_key` extension default is built at startup, so a bad key or `token_uri` fails fast.
-* `token_uri` is only valid with `service_account_key`, and must not contain user info.
+* `token_uri` must not contain user info.
 * Named configurations are not supported yet. Only `default` is accepted.
