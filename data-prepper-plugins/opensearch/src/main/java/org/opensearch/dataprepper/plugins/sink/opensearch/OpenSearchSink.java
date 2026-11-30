@@ -9,10 +9,12 @@
 
 package org.opensearch.dataprepper.plugins.sink.opensearch;
 
+import org.opensearch.client.ResponseException;
 import org.opensearch.client.RestHighLevelClient;
 import org.opensearch.client.opensearch.OpenSearchClient;
 import org.opensearch.client.opensearch._types.OpenSearchException;
 import org.opensearch.client.opensearch.indices.ExistsAliasRequest;
+import org.opensearch.client.transport.TransportException;
 import org.opensearch.client.transport.TransportOptions;
 import org.opensearch.dataprepper.aws.api.AwsCredentialsSupplier;
 import org.opensearch.dataprepper.expression.ExpressionEvaluator;
@@ -255,8 +257,8 @@ public class OpenSearchSink extends AbstractSink<Record<Event>> {
       } else {
         return;
       }
-    } catch (final OpenSearchException e) {
-      if (!UNAUTHORIZED_HTTP_STATUS.contains(e.status())) {
+    } catch (final OpenSearchException | TransportException e) {
+      if (!isUnauthorized(e)) {
         throw e;
       }
       LOG.warn("Unable to read the data format of the {} indices, keeping index_type {}: {}",
@@ -267,6 +269,16 @@ public class OpenSearchSink extends AbstractSink<Record<Event>> {
     openSearchSinkConfig = OpenSearchSinkConfiguration.readOSConfig(
             openSearchSinkConfiguration, expressionEvaluator, IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2);
     indexType = openSearchSinkConfig.getIndexConfiguration().getIndexType();
+  }
+
+  // The AWS SigV4 transport reports a 401 or 403 as an OpenSearchException, the REST client transport as a
+  // TransportException caused by a ResponseException.
+  static boolean isUnauthorized(final Exception e) {
+    if (e instanceof OpenSearchException) {
+      return UNAUTHORIZED_HTTP_STATUS.contains(((OpenSearchException) e).status());
+    }
+    return e.getCause() instanceof ResponseException
+            && UNAUTHORIZED_HTTP_STATUS.contains(((ResponseException) e.getCause()).getResponse().getStatusLine().getStatusCode());
   }
 
   @Override

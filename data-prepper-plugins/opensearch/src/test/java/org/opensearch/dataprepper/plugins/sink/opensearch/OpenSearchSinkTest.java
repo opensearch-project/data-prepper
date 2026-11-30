@@ -21,12 +21,16 @@ import org.mockito.Mock;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.apache.http.StatusLine;
+import org.opensearch.client.Response;
+import org.opensearch.client.ResponseException;
 import org.opensearch.client.RestHighLevelClient;
 import org.opensearch.client.opensearch.OpenSearchClient;
 import org.opensearch.client.opensearch._types.ErrorResponse;
 import org.opensearch.client.opensearch._types.OpenSearchException;
 import org.opensearch.client.opensearch.indices.ExistsAliasRequest;
 import org.opensearch.client.opensearch.indices.OpenSearchIndicesClient;
+import org.opensearch.client.transport.TransportException;
 import org.opensearch.client.transport.endpoints.BooleanResponse;
 import org.opensearch.dataprepper.aws.api.AwsCredentialsSupplier;
 import org.opensearch.dataprepper.expression.ExpressionEvaluator;
@@ -332,6 +336,88 @@ public class OpenSearchSinkTest {
 
         assertThat(objectUnderTest.isReady(), equalTo(true));
         assertThat(objectUnderTest.getIndexType(), equalTo(IndexType.TRACE_ANALYTICS_RAW_PLAIN));
+    }
+
+    private static ResponseException responseException(final int status) {
+        final StatusLine statusLine = mock(StatusLine.class);
+        when(statusLine.getStatusCode()).thenReturn(status);
+        final Response response = mock(Response.class);
+        when(response.getStatusLine()).thenReturn(statusLine);
+        final ResponseException responseException = mock(ResponseException.class);
+        when(responseException.getResponse()).thenReturn(response);
+        return responseException;
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {401, 403})
+    void initialize_keeps_plain_raw_when_rest_client_transport_is_unauthorized(final int status) throws IOException {
+        when(indexConfiguration.getIndexType()).thenReturn(IndexType.TRACE_ANALYTICS_RAW_PLAIN);
+        final OpenSearchSink objectUnderTest = createObjectUnderTest();
+        when(indexManagerFactory.getIndexManager(eq(IndexType.TRACE_ANALYTICS_RAW_PLAIN), eq(openSearchClient), any(RestHighLevelClient.class),
+                eq(openSearchSinkConfiguration), any(TemplateStrategy.class), any()))
+                .thenReturn(indexManager);
+        final TransportException exception = new TransportException("Forbidden access", responseException(status));
+
+        try (final MockedConstruction<PluggableDataFormatDetector> ignoredDetector = mockConstruction(PluggableDataFormatDetector.class,
+                     (mock, context) -> when(mock.isParquetPrimary(anyString())).thenThrow(exception));
+             final MockedConstruction<BulkIngester> ignored = mockConstruction(BulkIngester.class)) {
+            objectUnderTest.initialize();
+        }
+
+        assertThat(objectUnderTest.isReady(), equalTo(true));
+        assertThat(objectUnderTest.getIndexType(), equalTo(IndexType.TRACE_ANALYTICS_RAW_PLAIN));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {401, 403})
+    void initialize_keeps_plain_raw_when_v2_alias_check_is_unauthorized(final int status) throws IOException {
+        when(indexConfiguration.getIndexType()).thenReturn(IndexType.TRACE_ANALYTICS_RAW_PLAIN);
+        final OpenSearchException exception = mock(OpenSearchException.class);
+        when(exception.status()).thenReturn(status);
+        when(openSearchIndicesClient.existsAlias(any(ExistsAliasRequest.class))).thenThrow(exception);
+        final OpenSearchSink objectUnderTest = createObjectUnderTest();
+        when(indexManagerFactory.getIndexManager(eq(IndexType.TRACE_ANALYTICS_RAW_PLAIN), eq(openSearchClient), any(RestHighLevelClient.class),
+                eq(openSearchSinkConfiguration), any(TemplateStrategy.class), any()))
+                .thenReturn(indexManager);
+
+        try (final MockedConstruction<PluggableDataFormatDetector> detectors = mockConstruction(PluggableDataFormatDetector.class);
+             final MockedConstruction<BulkIngester> ignored = mockConstruction(BulkIngester.class)) {
+            objectUnderTest.initialize();
+            assertThat(detectors.constructed(), empty());
+        }
+
+        assertThat(objectUnderTest.isReady(), equalTo(true));
+        assertThat(objectUnderTest.getIndexType(), equalTo(IndexType.TRACE_ANALYTICS_RAW_PLAIN));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {400, 404, 500, 503})
+    void initialize_retries_when_rest_client_transport_fails_with_other_status(final int status) throws IOException {
+        when(indexConfiguration.getIndexType()).thenReturn(IndexType.TRACE_ANALYTICS_RAW_PLAIN);
+        final OpenSearchSink objectUnderTest = createObjectUnderTest();
+        final TransportException exception = new TransportException("Request failed", responseException(status));
+
+        try (final MockedConstruction<PluggableDataFormatDetector> ignoredDetector = mockConstruction(PluggableDataFormatDetector.class,
+                     (mock, context) -> when(mock.isParquetPrimary(anyString())).thenThrow(exception))) {
+            objectUnderTest.initialize();
+        }
+
+        assertThat(objectUnderTest.isReady(), equalTo(false));
+        verify(indexManagerFactory, never()).getIndexManager(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void initialize_retries_when_transport_exception_has_no_response() throws IOException {
+        when(indexConfiguration.getIndexType()).thenReturn(IndexType.TRACE_ANALYTICS_RAW_PLAIN);
+        final OpenSearchSink objectUnderTest = createObjectUnderTest();
+        final TransportException exception = new TransportException("Connection refused");
+
+        try (final MockedConstruction<PluggableDataFormatDetector> ignoredDetector = mockConstruction(PluggableDataFormatDetector.class,
+                     (mock, context) -> when(mock.isParquetPrimary(anyString())).thenThrow(exception))) {
+            objectUnderTest.initialize();
+        }
+
+        assertThat(objectUnderTest.isReady(), equalTo(false));
     }
 
     @Test
