@@ -38,7 +38,7 @@ gcp:
   authentication:
     service_account_key:
       client_email: sa@my-project.iam.gserviceaccount.com
-      private_key: ${{aws_secrets:sa-key:private_key}}
+      private_key: ${{gcp_secrets:sa-key:private_key}}
       token_uri: https://oauth2.googleapis.com/token   # optional
 ```
 
