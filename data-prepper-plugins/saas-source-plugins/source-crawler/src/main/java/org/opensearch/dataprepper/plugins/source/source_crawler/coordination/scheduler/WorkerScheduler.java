@@ -51,7 +51,7 @@ public class WorkerScheduler implements Runnable {
 
     @VisibleForTesting
     static final Duration ACKNOWLEDGEMENT_SET_TIMEOUT = Duration.ofHours(2);
-    /** Must stay well below the coordinator's 10 minute lease so a few missed renewals do not lose the partition. */
+    /** The two-minute cadence leaves three minutes of scheduling margin within the coordinator's five-minute lease. */
     @VisibleForTesting
     static final Duration OWNERSHIP_RENEWAL_INTERVAL = Duration.ofMinutes(2);
     private static final Logger log = LoggerFactory.getLogger(WorkerScheduler.class);

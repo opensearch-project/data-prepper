@@ -46,7 +46,7 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
     /**
      * Default time out duration for lease.
      */
-    private static final Duration DEFAULT_LEASE_TIMEOUT = Duration.ofMinutes(10);
+    private static final Duration DEFAULT_LEASE_TIMEOUT = Duration.ofMinutes(5);
 
     /**
      * Default identifier For global state
