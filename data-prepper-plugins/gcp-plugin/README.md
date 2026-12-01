@@ -89,7 +89,8 @@ extensions:
       jira-oauth:
         secret_id: jira-oauth
         gcp:
-          auth_mode: adc
+          authentication:
+            adc:
         refresh_interval: PT1H
         disable_refresh: false
         skip_validation_on_start: false

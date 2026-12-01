@@ -111,7 +111,7 @@ class GcpSecretManagerConfigurationTest {
 
     @Test
     void resolveSecretName_with_gcp_block_without_project_uses_default_project() throws IOException {
-        assertThat(read("secret_id: s\ngcp:\n  auth_mode: adc\n").resolveSecretName("store", Optional.of("default-project")),
+        assertThat(read("secret_id: s\ngcp:\n  authentication:\n    adc:\n").resolveSecretName("store", Optional.of("default-project")),
                 equalTo("projects/default-project/secrets/s"));
     }
 
