@@ -12,6 +12,7 @@ package org.opensearch.dataprepper.core.parser;
 import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
 import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.buffer.DelegatingBuffer;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.record.Record;
 
 import java.util.Collection;
@@ -59,6 +60,13 @@ class CircuitBreakingBuffer<T extends Record<?>> extends DelegatingBuffer<T> imp
         checkBreaker();
 
         super.writeBytes(bytes, key, timeoutInMillis);
+    }
+
+    @Override
+    public void writeBytes(final byte[] bytes, final String key, final int timeoutInMillis, final EventType eventType) throws Exception {
+        checkBreaker();
+
+        super.writeBytes(bytes, key, timeoutInMillis, eventType);
     }
 
     private void checkBreaker() throws TimeoutException {

@@ -21,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.dataprepper.model.CheckpointState;
 import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
 import org.opensearch.dataprepper.model.buffer.Buffer;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.record.Record;
 
 import java.time.Duration;
@@ -209,6 +210,27 @@ class CircuitBreakingBufferTest {
 
             CircuitBreakingBuffer<Record<?>> objectUnderTest = createObjectUnderTest();
             assertThrows(TimeoutException.class, () -> objectUnderTest.writeBytes(bytes, key, timeoutMillis));
+
+            verifyNoInteractions(buffer);
+            verify(circuitBreaker).isOpen();
+        }
+
+        @Test
+        void writeBytes_with_eventType_should_check_CircuitBreaker_and_call_inner_write_if_not_open() throws Exception {
+            when(circuitBreaker.isOpen()).thenReturn(false);
+
+            createObjectUnderTest().writeBytes(bytes, key, timeoutMillis, EventType.TRACE);
+
+            verify(buffer).writeBytes(bytes, key, timeoutMillis, EventType.TRACE);
+            verify(circuitBreaker).isOpen();
+        }
+
+        @Test
+        void writeBytes_with_eventType_should_check_CircuitBreaker_and_throw_if_open() {
+            when(circuitBreaker.isOpen()).thenReturn(true);
+
+            CircuitBreakingBuffer<Record<?>> objectUnderTest = createObjectUnderTest();
+            assertThrows(TimeoutException.class, () -> objectUnderTest.writeBytes(bytes, key, timeoutMillis, EventType.TRACE));
 
             verifyNoInteractions(buffer);
             verify(circuitBreaker).isOpen();

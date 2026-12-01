@@ -17,6 +17,7 @@ import org.opensearch.dataprepper.model.CheckpointState;
 import org.opensearch.dataprepper.model.configuration.PluginSetting;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.event.Event;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.pipeline.HeadlessPipeline;
 
 import java.time.Instant;
@@ -139,10 +140,15 @@ public abstract class AbstractBuffer<T extends Record<?>> implements Buffer<T> {
 
     @Override
     public void writeBytes(final byte[] bytes, final String key, final int timeoutInMillis) throws Exception {
+        writeBytes(bytes, key, timeoutInMillis, null);
+    }
+
+    @Override
+    public void writeBytes(final byte[] bytes, final String key, final int timeoutInMillis, final EventType eventType) throws Exception {
         long startTime = System.nanoTime();
 
         try {
-            doWriteBytes(bytes, key, timeoutInMillis);
+            doWriteBytes(bytes, key, timeoutInMillis, eventType);
             postProcess(recordsInBuffer.get());
         } catch (Exception e) {
             if (e instanceof TimeoutException) {
@@ -225,6 +231,21 @@ public abstract class AbstractBuffer<T extends Record<?>> implements Buffer<T> {
 
     public void doWriteBytes(final byte[] bytes, final String key, final int timeoutInMillis) throws Exception {
         throw new UnsupportedOperationException("Not supported: This is not a byte buffer.");
+    }
+
+    /**
+     * This method should implement the logic for writing bytes to the buffer when the
+     * buffer implementation can make use of the event type. By default, the event type
+     * is discarded.
+     *
+     * @param bytes           the bytes to write to the buffer
+     * @param key             key to use when writing to the buffer
+     * @param timeoutInMillis Timeout for the write operation in millis
+     * @param eventType       the type of event the bytes represent, or null if unknown
+     * @throws Exception Exception thrown when the operation fails or times out
+     */
+    public void doWriteBytes(final byte[] bytes, final String key, final int timeoutInMillis, final EventType eventType) throws Exception {
+        doWriteBytes(bytes, key, timeoutInMillis);
     }
 
     /**

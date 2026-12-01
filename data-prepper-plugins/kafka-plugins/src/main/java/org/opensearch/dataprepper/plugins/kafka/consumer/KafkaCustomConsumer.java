@@ -24,6 +24,7 @@ import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.AuthenticationException;
+import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.errors.RebalanceInProgressException;
 import org.apache.kafka.common.utils.ExponentialBackoff;
 import org.apache.kafka.common.errors.RecordDeserializationException;
@@ -34,6 +35,7 @@ import org.opensearch.dataprepper.model.buffer.SizeOverflowException;
 import org.opensearch.dataprepper.model.codec.ByteDecoder;
 import org.opensearch.dataprepper.model.event.Event;
 import org.opensearch.dataprepper.model.event.EventMetadata;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.log.JacksonLog;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.plugins.codec.CompressionOption;
@@ -49,6 +51,7 @@ import software.amazon.awssdk.services.glue.model.AccessDeniedException;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -65,6 +68,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.apache.commons.lang3.exception.ExceptionUtils.getRootCause;
+import static org.opensearch.dataprepper.plugins.kafka.producer.KafkaCustomProducer.EVENT_TYPE_HEADER_KEY;
 
 /**
  * * A utility class which will handle the core Kafka consumer operation.
@@ -167,6 +171,14 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
 
     KafkaTopicConsumerMetrics getTopicMetrics() {
         return topicMetrics;
+    }
+
+    private <T> EventType getEventType(final ConsumerRecord<String, T> consumerRecord) {
+        final Header eventTypeHeader = consumerRecord.headers().lastHeader(EVENT_TYPE_HEADER_KEY);
+        if (eventTypeHeader == null || eventTypeHeader.value() == null) {
+            return null;
+        }
+        return EventType.getByName(new String(eventTypeHeader.value(), StandardCharsets.UTF_8));
     }
 
     <T> long getRecordTimeStamp(final ConsumerRecord<String, T> consumerRecord, final long nowMs) {
@@ -584,8 +596,9 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
 
                     if(byteDecoder != null) {
                         final long receivedTimeStamp = getRecordTimeStamp(consumerRecord, Instant.now().toEpochMilli());
+                        final EventType eventType = getEventType(consumerRecord);
 
-                        byteDecoder.parse(decompressedInputStream, Instant.ofEpochMilli(receivedTimeStamp), eventRecords::add);
+                        byteDecoder.parse(decompressedInputStream, Instant.ofEpochMilli(receivedTimeStamp), eventType, eventRecords::add);
                     } else {
                         JsonNode jsonNode = objectMapper.readValue(decompressedInputStream, JsonNode.class);
 

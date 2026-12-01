@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -42,16 +43,21 @@ import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManag
 import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.buffer.SizeOverflowException;
 import org.opensearch.dataprepper.model.configuration.PipelineDescription;
+import org.opensearch.dataprepper.model.codec.ByteDecoder;
 import org.opensearch.dataprepper.model.event.Event;
+import org.opensearch.dataprepper.model.event.JacksonEvent;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.plugins.buffer.blockingbuffer.BlockingBuffer;
 import org.opensearch.dataprepper.plugins.buffer.blockingbuffer.BlockingBufferConfig;
 import org.opensearch.dataprepper.plugins.kafka.configuration.KafkaConsumerConfig;
 import org.opensearch.dataprepper.plugins.kafka.configuration.KafkaKeyMode;
 import org.opensearch.dataprepper.plugins.kafka.configuration.TopicConsumerConfig;
+import org.opensearch.dataprepper.plugins.kafka.producer.KafkaCustomProducer;
 import org.opensearch.dataprepper.plugins.kafka.util.KafkaTopicConsumerMetrics;
 import org.opensearch.dataprepper.plugins.kafka.util.MessageFormat;
 
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
 import java.time.Duration;
@@ -67,6 +73,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
@@ -81,6 +88,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.doAnswer;
@@ -225,10 +233,14 @@ public class KafkaCustomConsumerTest {
     }
 
     public KafkaCustomConsumer createObjectUnderTest(String schemaType, boolean acknowledgementsEnabled) {
+        return createObjectUnderTest(schemaType, acknowledgementsEnabled, null);
+    }
+
+    public KafkaCustomConsumer createObjectUnderTest(String schemaType, boolean acknowledgementsEnabled, ByteDecoder byteDecoder) {
         when(sourceConfig.getAcknowledgementsEnabled()).thenReturn(acknowledgementsEnabled);
         when(sourceConfig.getAcknowledgementsTimeout()).thenReturn(Duration.ofSeconds(Integer.MAX_VALUE));
         return new KafkaCustomConsumer(kafkaConsumer, shutdownInProgress, buffer, sourceConfig, topicConfig, schemaType,
-                acknowledgementSetManager, null, topicMetrics, pauseConsumePredicate);
+                acknowledgementSetManager, byteDecoder, topicMetrics, pauseConsumePredicate);
     }
 
     private BlockingBuffer<Record<Event>> getBuffer() throws JsonProcessingException {
@@ -261,6 +273,40 @@ public class KafkaCustomConsumerTest {
         when(consumerRecord3.timestamp()).thenReturn(timestamp3);
         when(consumerRecord3.partition()).thenReturn(2);
         assertThat(consumer.getRecordTimeStamp(consumerRecord3, nowMs), equalTo(nowMs));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = EventType.class, names = {"TRACE", "METRIC", "LOG"})
+    public void testBytesConsumeRecords_passes_event_type_from_header_to_decoder(final EventType eventType) throws Exception {
+        String topic = topicConfig.getName();
+        consumerRecords = createBytesRecordsWithEventTypeHeader(topic, eventType);
+        when(kafkaConsumer.poll(any(Duration.class))).thenReturn(consumerRecords);
+        final ByteDecoder byteDecoder = mock(ByteDecoder.class);
+        doAnswer(invocation -> {
+            final EventType decoderEventType = invocation.getArgument(2);
+            final Event event = JacksonEvent.builder()
+                    .withEventType(decoderEventType.toString())
+                    .withData(Map.of(testKey1, testValue1))
+                    .build();
+            final Consumer<Record<Event>> eventConsumer = invocation.getArgument(3);
+            eventConsumer.accept(new Record<>(event));
+            return null;
+        }).when(byteDecoder).parse(any(InputStream.class), any(Instant.class), any(EventType.class), any());
+        consumer = createObjectUnderTest("bytes", false, byteDecoder);
+
+        try {
+            consumer.onPartitionsAssigned(List.of(new TopicPartition(topic, testPartition)));
+            consumer.consumeRecords();
+        } catch (Exception e){}
+
+        verify(byteDecoder).parse(any(InputStream.class), any(Instant.class), eq(eventType), any());
+
+        final Map.Entry<Collection<Record<Event>>, CheckpointState> bufferRecords = buffer.read(1000);
+        ArrayList<Record<Event>> bufferedRecords = new ArrayList<>(bufferRecords.getKey());
+        assertEquals(1, bufferedRecords.size());
+        final Event bufferedEvent = bufferedRecords.get(0).getData();
+        assertThat(bufferedEvent.getMetadata().getEventType(), equalTo(eventType.toString()));
+        assertThat(bufferedEvent.get(testKey1, String.class), equalTo(testValue1));
     }
 
     @ParameterizedTest
@@ -908,6 +954,16 @@ public class KafkaCustomConsumerTest {
         return new ConsumerRecords(records);
     }
 
+
+    private ConsumerRecords createBytesRecordsWithEventTypeHeader(final String topic, final EventType eventType) {
+        Map<TopicPartition, List<ConsumerRecord>> records = new HashMap<>();
+        RecordHeaders headers = new RecordHeaders();
+        headers.add(KafkaCustomProducer.EVENT_TYPE_HEADER_KEY, eventType.toString().getBytes(StandardCharsets.UTF_8));
+        ConsumerRecord<String, byte[]> record = new ConsumerRecord<>(topic, testPartition, 0L, System.currentTimeMillis(), TimestampType.CREATE_TIME,
+                0L, 0, 0, testKey1, testValue1.getBytes(StandardCharsets.UTF_8), headers);
+        records.put(new TopicPartition(topic, testPartition), List.of(record));
+        return new ConsumerRecords(records);
+    }
 
     private ConsumerRecords createJsonRecords(String topic) throws Exception {
         final ObjectMapper mapper = new ObjectMapper();

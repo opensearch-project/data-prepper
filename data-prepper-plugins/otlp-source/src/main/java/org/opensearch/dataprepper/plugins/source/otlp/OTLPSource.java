@@ -11,8 +11,10 @@ import io.opentelemetry.proto.collector.logs.v1.LogsServiceGrpc;
 import io.opentelemetry.proto.collector.metrics.v1.MetricsServiceGrpc;
 import io.opentelemetry.proto.collector.trace.v1.TraceServiceGrpc;
 
+import org.opensearch.dataprepper.model.codec.ByteDecoder;
 import org.opensearch.dataprepper.model.source.Source;
 import org.opensearch.dataprepper.plugins.certificate.CertificateProvider;
+import org.opensearch.dataprepper.plugins.otel.codec.OTLPDecoder;
 import org.opensearch.dataprepper.plugins.otel.codec.OTelOutputFormat;
 import org.opensearch.dataprepper.plugins.otel.codec.OTelProtoOpensearchCodec;
 import org.opensearch.dataprepper.plugins.otel.codec.OTelProtoStandardCodec;
@@ -52,6 +54,7 @@ public class OTLPSource implements Source<Record<Object>> {
   private final PluginMetrics pluginMetrics;
   private final GrpcAuthenticationProvider authenticationProvider;
   private final CertificateProviderFactory certificateProviderFactory;
+  private final ByteDecoder byteDecoder;
   private Server server;
 
   @DataPrepperPluginConstructor
@@ -75,6 +78,15 @@ public class OTLPSource implements Source<Record<Object>> {
     this.certificateProviderFactory = certificateProviderFactory;
     this.pipelineName = pipelineDescription.getPipelineName();
     this.authenticationProvider = createAuthenticationProvider(pluginFactory);
+    this.byteDecoder = new OTLPDecoder(
+        otlpSourceConfig.getTracesOutputFormat(),
+        otlpSourceConfig.getMetricsOutputFormat(),
+        otlpSourceConfig.getLogsOutputFormat());
+  }
+
+  @Override
+  public ByteDecoder getDecoder() {
+    return byteDecoder;
   }
 
   @Override
@@ -100,7 +112,7 @@ public class OTLPSource implements Source<Record<Object>> {
       final OTelTraceGrpcService oTelTraceGrpcService = new OTelTraceGrpcService(
           (int) (otlpSourceConfig.getRequestTimeoutInMillis() * 0.8),
           otlpSourceConfig.getTracesOutputFormat() == OTelOutputFormat.OPENSEARCH ? new OTelProtoOpensearchCodec.OTelProtoDecoder() : new OTelProtoStandardCodec.OTelProtoDecoder(),
-          buffer, pluginMetrics, "otlp.traces");
+          buffer, pluginMetrics, "otlp.traces", false);
 
       ServerConfiguration serverConfiguration = ConvertConfiguration.convertConfiguration(otlpSourceConfig);
       CreateServer createServer = new CreateServer(serverConfiguration, LOG, pluginMetrics, "otlp", pipelineName);
