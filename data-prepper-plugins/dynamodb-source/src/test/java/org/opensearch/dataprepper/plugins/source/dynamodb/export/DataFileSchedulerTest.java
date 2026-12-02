@@ -136,7 +136,7 @@ class DataFileSchedulerTest {
         lenient().doNothing().when(coordinator).completePartition(any(EnhancedSourcePartition.class));
         lenient().doNothing().when(coordinator).completePartitionWithRetries(any(EnhancedSourcePartition.class), eq(3));
         lenient().doNothing().when(coordinator).giveUpPartition(any(EnhancedSourcePartition.class));
-        lenient().when(coordinator.queryAllPartitions(DataFilePartition.PARTITION_TYPE)).thenReturn(Collections.emptyList());
+        lenient().when(coordinator.queryPartitionsByStatus(eq(DataFilePartition.PARTITION_TYPE), any())).thenReturn(Collections.emptyList());
     }
 
     @Test
@@ -337,13 +337,10 @@ class DataFileSchedulerTest {
 
         given(loaderFactory.createDataFileLoader(any(DataFilePartition.class), any(TableInfo.class), eq(acknowledgementSet), eq(dataFileAcknowledgmentTimeout))).willReturn(() -> LOG.info("Hello"));
 
-        // Simulate an outstanding UNASSIGNED data file partition (a file that hasn't been processed yet)
+        // Simulate an outstanding ASSIGNED data file partition (a file that hasn't been completed yet)
         final DataFilePartition outstandingPartition = mock(DataFilePartition.class);
-        final org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStoreItem storeItem = mock(org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStoreItem.class);
-        given(outstandingPartition.getSourcePartitionStoreItem()).willReturn(storeItem);
-        given(storeItem.getSourcePartitionStatus()).willReturn(org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStatus.UNASSIGNED);
-        given(outstandingPartition.getPartitionKey()).willReturn("some-export-arn|some-bucket|some-remaining-file.ion.gz");
-        given(coordinator.queryAllPartitions(DataFilePartition.PARTITION_TYPE)).willReturn(List.of(outstandingPartition));
+        given(coordinator.queryPartitionsByStatus(DataFilePartition.PARTITION_TYPE, org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStatus.ASSIGNED))
+                .willReturn(List.of(outstandingPartition));
 
         scheduler = new DataFileScheduler(coordinator, loaderFactory, pluginMetrics, acknowledgementSetManager, dynamoDBSourceConfig);
 

@@ -274,15 +274,17 @@ public class DataFileScheduler implements Runnable {
      * @return true if there are data file partitions that have not yet been completed.
      */
     private boolean hasOutstandingDataFilePartitions() {
-        final List<EnhancedSourcePartition> dataFilePartitions = coordinator.queryAllPartitions(DataFilePartition.PARTITION_TYPE);
-        for (final EnhancedSourcePartition partition : dataFilePartitions) {
-            if (partition.getSourcePartitionStoreItem() != null) {
-                final SourcePartitionStatus status = partition.getSourcePartitionStoreItem().getSourcePartitionStatus();
-                if (status == SourcePartitionStatus.ASSIGNED || status == SourcePartitionStatus.UNASSIGNED) {
-                    LOG.info("Found outstanding data file partition with status {}: {}", status, partition.getPartitionKey());
-                    return true;
-                }
-            }
+        final List<EnhancedSourcePartition> assignedPartitions = coordinator.queryPartitionsByStatus(
+                DataFilePartition.PARTITION_TYPE, SourcePartitionStatus.ASSIGNED);
+        if (!assignedPartitions.isEmpty()) {
+            LOG.info("Found {} outstanding ASSIGNED data file partitions", assignedPartitions.size());
+            return true;
+        }
+        final List<EnhancedSourcePartition> unassignedPartitions = coordinator.queryPartitionsByStatus(
+                DataFilePartition.PARTITION_TYPE, SourcePartitionStatus.UNASSIGNED);
+        if (!unassignedPartitions.isEmpty()) {
+            LOG.info("Found {} outstanding UNASSIGNED data file partitions", unassignedPartitions.size());
+            return true;
         }
         return false;
     }

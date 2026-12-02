@@ -186,6 +186,25 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
     }
 
     @Override
+    public List<EnhancedSourcePartition> queryPartitionsByStatus(final String partitionType, final SourcePartitionStatus status) {
+        Objects.requireNonNull(partitionType);
+        Objects.requireNonNull(status);
+        LOG.debug("Try to query {} partitions with status {}", partitionType, status);
+        final long startTime = System.currentTimeMillis();
+        final List<SourcePartitionStoreItem> sourcePartitionStoreItems = coordinationStore.querySourcePartitionItemsByStatus(
+                this.sourceIdentifier + "|" + partitionType, status, null);
+
+        final List<EnhancedSourcePartition> sourcePartitions = sourcePartitionStoreItems.stream()
+                .map(partitionFactory)
+                .collect(Collectors.toList());
+
+        final long endTime = System.currentTimeMillis();
+        LOG.info("Query of {} partitions with status {} took {} milliseconds with {} items found",
+                partitionType, status, endTime - startTime, sourcePartitions.size());
+        return sourcePartitions;
+    }
+
+    @Override
     public <T> void saveProgressStateForPartition(EnhancedSourcePartition<T> partition, final Duration ownershipTimeoutRenewal) {
         String partitionType = partition.getPartitionType() == null ? DEFAULT_GLOBAL_STATE_PARTITION_TYPE : partition.getPartitionType();
         LOG.debug("Try to save progress for partition {} (Type {})", partition.getPartitionKey(), partitionType);
