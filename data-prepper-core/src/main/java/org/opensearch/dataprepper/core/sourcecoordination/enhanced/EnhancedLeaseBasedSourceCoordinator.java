@@ -44,11 +44,6 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
     static final String ACQUIRE_PARTITION_LATENCY = "acquirePartitionLatency";
 
     /**
-     * Default time out duration for lease.
-     */
-    private static final Duration DEFAULT_LEASE_TIMEOUT = Duration.ofMinutes(10);
-
-    /**
      * Default identifier For global state
      */
     private static final String DEFAULT_GLOBAL_STATE_PARTITION_TYPE = "GLOBAL";
@@ -72,6 +67,7 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
 
     private final PluginMetrics pluginMetrics;
     private final String partitionPrefix;
+    private final Duration leaseTimeout;
 
     private final Counter partitionsCreatedCounter;
     private final Counter partitionsCompletedCounter;
@@ -103,6 +99,7 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
         this.pluginMetrics = pluginMetrics;
         this.partitionFactory = partitionFactory;
         this.partitionPrefix = sourceCoordinationConfig.getPartitionPrefix();
+        this.leaseTimeout = sourceCoordinationConfig.getLeaseTimeout();
         this.partitionsCreatedCounter = pluginMetrics.counter(PARTITION_CREATED_COUNT);
         this.partitionsCompletedCounter = pluginMetrics.counter(PARTITIONS_COMPLETED_COUNT);
     }
@@ -141,7 +138,7 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
         Objects.requireNonNull(partitionType);
         LOG.debug("Try to acquire an available {} partition", partitionType);
         final long startNanos = System.nanoTime();
-        Optional<SourcePartitionStoreItem> sourceItem = coordinationStore.tryAcquireAvailablePartition(this.sourceIdentifier + "|" + partitionType, hostName, DEFAULT_LEASE_TIMEOUT);
+        Optional<SourcePartitionStoreItem> sourceItem = coordinationStore.tryAcquireAvailablePartition(this.sourceIdentifier + "|" + partitionType, hostName, leaseTimeout);
         pluginMetrics.timerWithTags(ACQUIRE_PARTITION_LATENCY, "partitionType", partitionType, "result", sourceItem.isEmpty() ? "none" : "acquired")
                 .record(System.nanoTime() - startNanos, TimeUnit.NANOSECONDS);
         if (sourceItem.isEmpty()) {
@@ -201,7 +198,7 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
         final SourcePartitionStoreItem updateItem = partition.getSourcePartitionStoreItem();
         // Also extend the timeout of the lease (ownership)
         if (updateItem.getPartitionOwnershipTimeout() != null) {
-            updateItem.setPartitionOwnershipTimeout(Instant.now().plus(ownershipTimeoutRenewal == null ? DEFAULT_LEASE_TIMEOUT : ownershipTimeoutRenewal));
+            updateItem.setPartitionOwnershipTimeout(Instant.now().plus(ownershipTimeoutRenewal == null ? leaseTimeout : ownershipTimeoutRenewal));
         }
         updateItem.setPartitionProgressState(partition.convertPartitionProgressStatetoString(partition.getProgressState()));
 
@@ -228,7 +225,7 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
         }
 
         // Ownership only: progress state belongs to the processing thread, which may not be this one.
-        updateItem.setPartitionOwnershipTimeout(Instant.now().plus(DEFAULT_LEASE_TIMEOUT));
+        updateItem.setPartitionOwnershipTimeout(Instant.now().plus(leaseTimeout));
 
         coordinationStore.tryUpdateSourcePartitionItem(updateItem);
         LOG.debug("Ownership for partition {} (Type {}) was renewed", partition.getPartitionKey(), partitionType);

@@ -75,6 +75,8 @@ class EnhancedLeaseBasedSourceCoordinatorTest {
     private EnhancedLeaseBasedSourceCoordinator coordinator;
 
     private static final String DEFAULT_PARTITION_TYPE = "TEST";
+    private static final Duration CONFIGURED_LEASE_TIMEOUT = Duration.ofMinutes(5);
+    private static final Duration EXPLICIT_LEASE_TIMEOUT = Duration.ofMinutes(60);
 
 
     @BeforeEach
@@ -82,6 +84,7 @@ class EnhancedLeaseBasedSourceCoordinatorTest {
         sourceIdentifier = UUID.randomUUID().toString();
         lenient().when(sourcePartitionStoreItem.getSourcePartitionKey()).thenReturn(UUID.randomUUID().toString());
         lenient().when(sourcePartitionStoreItem.getSourceIdentifier()).thenReturn(sourceIdentifier + "|" + DEFAULT_PARTITION_TYPE);
+        lenient().when(sourceCoordinationConfig.getLeaseTimeout()).thenReturn(CONFIGURED_LEASE_TIMEOUT);
         when(pluginMetrics.counter(PARTITIONS_COMPLETED_COUNT)).thenReturn(partitionsCompletedCounter);
         when(pluginMetrics.counter(PARTITION_CREATED_COUNT)).thenReturn(partitonsCreatedCounter);
     }
@@ -177,7 +180,8 @@ class EnhancedLeaseBasedSourceCoordinatorTest {
         Optional<EnhancedSourcePartition> sourcePartition3 = coordinator.acquireAvailablePartition(DEFAULT_PARTITION_TYPE);
         assertThat(sourcePartition3.isPresent(), equalTo(false));
 
-        verify(sourceCoordinationStore, times(3)).tryAcquireAvailablePartition(anyString(), anyString(), any(Duration.class));
+        verify(sourceCoordinationStore, times(3)).tryAcquireAvailablePartition(
+                anyString(), anyString(), eq(CONFIGURED_LEASE_TIMEOUT));
     }
 
 
@@ -194,11 +198,40 @@ class EnhancedLeaseBasedSourceCoordinatorTest {
         Optional<EnhancedSourcePartition> sourcePartition = coordinator.acquireAvailablePartition(DEFAULT_PARTITION_TYPE);
         assertThat(sourcePartition.isPresent(), equalTo(true));
         TestEnhancedSourcePartition partition = (TestEnhancedSourcePartition) sourcePartition.get();
+        when(sourcePartitionStoreItem.getPartitionOwnershipTimeout())
+                .thenReturn(Instant.now().plus(Duration.ofMinutes(1)));
+        final Instant saveStart = Instant.now();
         coordinator.saveProgressStateForPartition(partition, null);
 
         verify(sourceCoordinationStore).tryAcquireAvailablePartition(anyString(), anyString(), any(Duration.class));
+        final ArgumentCaptor<Instant> savedTimeoutCaptor = ArgumentCaptor.forClass(Instant.class);
+        verify(sourcePartitionStoreItem).setPartitionOwnershipTimeout(savedTimeoutCaptor.capture());
+        assertThat(savedTimeoutCaptor.getValue(), greaterThanOrEqualTo(saveStart.plus(CONFIGURED_LEASE_TIMEOUT)));
+        assertThat(savedTimeoutCaptor.getValue().isBefore(saveStart.plus(Duration.ofMinutes(6))), equalTo(true));
         verify(sourceCoordinationStore).tryUpdateSourcePartitionItem(any(SourcePartitionStoreItem.class));
 
+    }
+
+    @Test
+    void test_saveProgressStateForPartition_withExplicitDuration_usesExplicitDuration() {
+        when(pluginMetrics.timerWithTags(eq(ACQUIRE_PARTITION_LATENCY), any(String[].class))).thenReturn(latencyTimer);
+        given(sourceCoordinationStore.tryAcquireAvailablePartition(anyString(), anyString(), any()))
+                .willReturn(Optional.of(sourcePartitionStoreItem));
+        when(sourcePartitionStoreItem.getPartitionOwnershipTimeout())
+                .thenReturn(Instant.now().plus(Duration.ofMinutes(1)));
+        coordinator = createObjectUnderTest();
+
+        final TestEnhancedSourcePartition partition = (TestEnhancedSourcePartition) coordinator
+                .acquireAvailablePartition(DEFAULT_PARTITION_TYPE)
+                .get();
+        final Instant saveStart = Instant.now();
+        coordinator.saveProgressStateForPartition(partition, EXPLICIT_LEASE_TIMEOUT);
+
+        final ArgumentCaptor<Instant> savedTimeoutCaptor = ArgumentCaptor.forClass(Instant.class);
+        verify(sourcePartitionStoreItem).setPartitionOwnershipTimeout(savedTimeoutCaptor.capture());
+        assertThat(savedTimeoutCaptor.getValue(), greaterThanOrEqualTo(saveStart.plus(EXPLICIT_LEASE_TIMEOUT)));
+        assertThat(savedTimeoutCaptor.getValue().isBefore(saveStart.plus(Duration.ofMinutes(61))), equalTo(true));
+        verify(sourceCoordinationStore).tryUpdateSourcePartitionItem(eq(sourcePartitionStoreItem));
     }
 
     @Test
@@ -218,7 +251,8 @@ class EnhancedLeaseBasedSourceCoordinatorTest {
 
         final ArgumentCaptor<Instant> renewedTimeoutCaptor = ArgumentCaptor.forClass(Instant.class);
         verify(sourcePartitionStoreItem).setPartitionOwnershipTimeout(renewedTimeoutCaptor.capture());
-        assertThat(renewedTimeoutCaptor.getValue(), greaterThanOrEqualTo(renewalStart.plus(Duration.ofMinutes(10))));
+        assertThat(renewedTimeoutCaptor.getValue(), greaterThanOrEqualTo(renewalStart.plus(CONFIGURED_LEASE_TIMEOUT)));
+        assertThat(renewedTimeoutCaptor.getValue().isBefore(renewalStart.plus(Duration.ofMinutes(6))), equalTo(true));
         verify(sourcePartitionStoreItem, never()).setPartitionProgressState(anyString());
         verify(sourceCoordinationStore).tryUpdateSourcePartitionItem(eq(sourcePartitionStoreItem));
     }
