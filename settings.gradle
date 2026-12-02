@@ -242,3 +242,4 @@ include 'data-prepper-test:osgi-test-plugin'
 
 
 include 'e2e-test:kafka-buffer-backward-compatibility'
+include 'e2e-test:otlp-kafka'

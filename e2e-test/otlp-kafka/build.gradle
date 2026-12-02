@@ -1,0 +1,190 @@
+/*
+ * Copyright OpenSearch Contributors
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The OpenSearch Contributors require contributions made to
+ * this file be licensed under the Apache-2.0 license or a
+ * compatible open source license.
+ *
+ */
+
+import com.bmuschko.gradle.docker.tasks.container.DockerCreateContainer
+import com.bmuschko.gradle.docker.tasks.container.DockerRemoveContainer
+import com.bmuschko.gradle.docker.tasks.container.DockerStartContainer
+import com.bmuschko.gradle.docker.tasks.container.DockerStopContainer
+import com.bmuschko.gradle.docker.tasks.image.DockerPullImage
+
+/**
+ * OTLP Source with Kafka Buffer End-to-End Test
+ *
+ * This test verifies that the otlp source works with the kafka buffer.
+ * The otlp source receives traces, metrics, and logs on a single endpoint
+ * and writes the raw OTLP requests to a single Kafka topic along with an
+ * event type header. On consumption, each message must be decoded as the
+ * correct event type and routed to a signal-specific OpenSearch index.
+ */
+
+def KAFKA_VERSION = '7.8.0'
+def PIPELINE_YAML = 'otlp-kafka-e2e-pipeline.yml'
+def DATA_PREPPER_CONFIG = 'data_prepper.yml'
+
+// Pull Kafka image
+tasks.register('pullKafkaImage', DockerPullImage) {
+    image = "confluentinc/cp-kafka:${KAFKA_VERSION}"
+}
+
+// Create Kafka container
+tasks.register('createKafkaContainer', DockerCreateContainer) {
+    dependsOn pullKafkaImage
+    dependsOn createDataPrepperNetwork
+    containerName = 'otlp-kafka-e2e-kafka'
+    exposePorts('tcp', [9092, 9093])
+    hostConfig.portBindings = ['9092:9092', '9093:9093']
+    hostConfig.network = createDataPrepperNetwork.getNetworkName()
+    networkAliases = ['kafka']
+    targetImageId pullKafkaImage.image
+
+    // Kafka configuration for KRaft mode (no Zookeeper)
+    envVars = [
+        'KAFKA_NODE_ID': '1',
+        'KAFKA_LISTENER_SECURITY_PROTOCOL_MAP': 'CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT',
+        'KAFKA_ADVERTISED_LISTENERS': 'PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9093',
+        'KAFKA_PROCESS_ROLES': 'broker,controller',
+        'KAFKA_CONTROLLER_QUORUM_VOTERS': '1@localhost:29093',
+        'KAFKA_LISTENERS': 'PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:29093,PLAINTEXT_HOST://0.0.0.0:9093',
+        'KAFKA_INTER_BROKER_LISTENER_NAME': 'PLAINTEXT',
+        'KAFKA_CONTROLLER_LISTENER_NAMES': 'CONTROLLER',
+        'KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR': '1',
+        'KAFKA_TRANSACTION_STATE_LOG_MIN_ISR': '1',
+        'KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR': '1',
+        'KAFKA_LOG_DIRS': '/tmp/kraft-combined-logs',
+        'CLUSTER_ID': 'MkU3OEVBNTcwNTJENDM2Qk'
+    ]
+}
+
+tasks.register('startKafkaContainer', DockerStartContainer) {
+    dependsOn createKafkaContainer
+    targetContainerId createKafkaContainer.getContainerId()
+}
+
+tasks.register('stopKafkaContainer', DockerStopContainer) {
+    targetContainerId createKafkaContainer.getContainerId()
+    onError { /* ignore errors if container doesn't exist */ }
+}
+
+tasks.register('removeKafkaContainer', DockerRemoveContainer) {
+    dependsOn stopKafkaContainer
+    targetContainerId stopKafkaContainer.getContainerId()
+}
+
+// Create Data Prepper container running the otlp source with the kafka buffer
+tasks.register('createOtlpKafkaDataPrepperContainer', DockerCreateContainer) {
+    dependsOn dataPrepperDockerImage
+    dependsOn createDataPrepperNetwork
+    containerName = 'data-prepper-otlp-kafka'
+    exposePorts('tcp', [21893])
+    hostConfig.portBindings = ['21893:21893']
+    hostConfig.binds = [
+        (project.file("src/integrationTest/resources/${PIPELINE_YAML}").toString()): '/usr/share/data-prepper/pipelines/otlp-kafka-pipeline.yaml',
+        (project.file("src/integrationTest/resources/${DATA_PREPPER_CONFIG}").toString()): '/usr/share/data-prepper/config/data-prepper-config.yaml'
+    ]
+    hostConfig.network = createDataPrepperNetwork.getNetworkName()
+    targetImageId tasks.named('dataPrepperDockerImage').get().imageId
+}
+
+tasks.register('startOtlpKafkaDataPrepperContainer', DockerStartContainer) {
+    dependsOn createOtlpKafkaDataPrepperContainer
+    dependsOn startKafkaContainer
+    mustRunAfter startKafkaContainer
+    targetContainerId createOtlpKafkaDataPrepperContainer.getContainerId()
+}
+
+tasks.register('stopOtlpKafkaDataPrepperContainer', DockerStopContainer) {
+    targetContainerId createOtlpKafkaDataPrepperContainer.getContainerId()
+    onError { /* ignore errors if container doesn't exist */ }
+}
+
+tasks.register('removeOtlpKafkaDataPrepperContainer', DockerRemoveContainer) {
+    dependsOn stopOtlpKafkaDataPrepperContainer
+    targetContainerId stopOtlpKafkaDataPrepperContainer.getContainerId()
+}
+
+// Clean up tasks - remove any existing containers/networks before starting
+tasks.register('cleanupOtlpKafkaEndToEndTest') {
+    group = 'verification'
+    description = 'Cleans up containers and network from previous test runs'
+
+    doLast {
+        ['otlp-kafka-e2e-kafka', 'data-prepper-otlp-kafka'].each { containerName ->
+            try {
+                exec {
+                    commandLine 'docker', 'stop', containerName
+                    ignoreExitValue = true
+                }
+                exec {
+                    commandLine 'docker', 'rm', containerName
+                    ignoreExitValue = true
+                }
+            } catch (Exception e) {
+                // Ignore errors if container doesn't exist
+            }
+        }
+
+        try {
+            exec {
+                commandLine 'docker', 'network', 'rm', 'data_prepper_network'
+                ignoreExitValue = true
+            }
+        } catch (Exception e) {
+            // Ignore errors if network doesn't exist
+        }
+    }
+}
+
+// Main test task
+tasks.register('otlpKafkaEndToEndTest', Test) {
+    useJUnitPlatform()
+
+    dependsOn cleanupOtlpKafkaEndToEndTest
+    dependsOn build
+    dependsOn startOpenSearchDockerContainer
+    dependsOn startKafkaContainer
+    dependsOn startOtlpKafkaDataPrepperContainer
+
+    // Wait for all containers to be ready
+    doFirst {
+        sleep(20 * 1000)
+    }
+
+    description = 'Runs the otlp source with kafka buffer end-to-end test'
+    group = 'verification'
+    testClassesDirs = sourceSets.integrationTest.output.classesDirs
+    classpath = sourceSets.integrationTest.runtimeClasspath
+
+    filter {
+        includeTestsMatching 'org.opensearch.dataprepper.integration.otlp.EndToEndOTLPKafkaTest.*'
+    }
+
+    finalizedBy stopOpenSearchDockerContainer
+    finalizedBy stopOtlpKafkaDataPrepperContainer
+    finalizedBy stopKafkaContainer
+}
+
+// Ensure network is removed AFTER all containers are removed
+removeDataPrepperNetwork.mustRunAfter removeOtlpKafkaDataPrepperContainer
+removeDataPrepperNetwork.mustRunAfter removeKafkaContainer
+
+dependencies {
+    integrationTestImplementation project(':data-prepper-api')
+    integrationTestImplementation project(':data-prepper-plugins:common')
+    integrationTestImplementation project(':data-prepper-plugins:opensearch')
+    integrationTestImplementation project(':data-prepper-plugins:aws-plugin-api')
+    integrationTestImplementation project(':data-prepper-plugins:otel-proto-common')
+    integrationTestImplementation testLibs.awaitility
+    integrationTestImplementation libs.protobuf.util
+    integrationTestImplementation libs.armeria.core
+    integrationTestImplementation libs.armeria.grpc
+    integrationTestImplementation libs.opensearch.rhlc
+    integrationTestImplementation 'com.fasterxml.jackson.core:jackson-databind'
+    integrationTestImplementation 'org.slf4j:slf4j-api:2.0.9'
+}
