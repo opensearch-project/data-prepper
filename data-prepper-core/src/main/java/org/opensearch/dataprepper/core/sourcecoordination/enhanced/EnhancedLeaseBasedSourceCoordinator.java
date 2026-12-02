@@ -17,6 +17,7 @@ import org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStatus
 import org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStoreItem;
 import org.opensearch.dataprepper.model.source.coordinator.enhanced.EnhancedSourceCoordinator;
 import org.opensearch.dataprepper.model.source.coordinator.enhanced.EnhancedSourcePartition;
+import org.opensearch.dataprepper.model.source.coordinator.exceptions.PartitionUpdateException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -276,6 +277,49 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
         // Throws UpdateException if update failed.
         coordinationStore.tryUpdateSourcePartitionItem(updateItem);
         partitionsCompletedCounter.increment();
+    }
+
+    /**
+     * Attempts to complete a partition with retries on version conflicts.
+     * A {@link PartitionUpdateException} can occur when another thread (e.g., an acknowledgment
+     * callback or periodic checkpoint) updates the partition's version between the last read and
+     * this complete call. On each retry, the partition is re-read from the coordination store to
+     * get the current version before attempting completion again.
+     *
+     * @param partition  The partition to complete.
+     * @param maxRetries Maximum number of attempts (must be >= 1).
+     * @param <T>        The progress state class.
+     * @throws PartitionUpdateException if all retries are exhausted.
+     */
+    public <T> void completePartitionWithRetries(final EnhancedSourcePartition<T> partition, final int maxRetries) {
+        Objects.requireNonNull(partition.getPartitionType());
+
+        for (int attempt = 1; attempt <= maxRetries; attempt++) {
+            try {
+                if (attempt > 1) {
+                    // Re-read the partition to get the current version before retrying
+                    final String partitionType = partition.getPartitionType();
+                    final Optional<SourcePartitionStoreItem> refreshedItem = coordinationStore.getSourcePartitionItem(
+                            this.sourceIdentifier + "|" + partitionType, partition.getPartitionKey());
+                    if (refreshedItem.isEmpty()) {
+                        LOG.warn("Partition {} no longer exists during completePartition retry, skipping completion",
+                                partition.getPartitionKey());
+                        return;
+                    }
+                    final EnhancedSourcePartition refreshedPartition = partitionFactory.apply(refreshedItem.get());
+                    completePartition(refreshedPartition);
+                } else {
+                    completePartition(partition);
+                }
+                return;
+            } catch (final PartitionUpdateException e) {
+                LOG.warn("Version conflict while completing partition {} (attempt {}/{})",
+                        partition.getPartitionKey(), attempt, maxRetries);
+                if (attempt == maxRetries) {
+                    throw e;
+                }
+            }
+        }
     }
 
     @Override

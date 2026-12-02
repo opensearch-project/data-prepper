@@ -9,6 +9,7 @@ import io.micrometer.core.instrument.Counter;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSet;
 import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManager;
+import org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStatus;
 import org.opensearch.dataprepper.model.source.coordinator.enhanced.EnhancedSourceCoordinator;
 import org.opensearch.dataprepper.model.source.coordinator.enhanced.EnhancedSourcePartition;
 import org.opensearch.dataprepper.plugins.source.dynamodb.DynamoDBSourceConfig;
@@ -21,6 +22,7 @@ import org.opensearch.dataprepper.plugins.source.dynamodb.utils.TableUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -44,6 +46,11 @@ public class DataFileScheduler implements Runnable {
      * Default interval to acquire a lease from coordination store
      */
     private static final int DEFAULT_LEASE_INTERVAL_MILLIS = 2_000;
+
+    /**
+     * Maximum retries for completing a partition when version conflicts occur
+     */
+    private static final int COMPLETE_PARTITION_MAX_RETRIES = 3;
 
     static final String EXPORT_S3_OBJECTS_PROCESSED_COUNT = "exportS3ObjectsProcessed";
     static final String ACTIVE_EXPORT_S3_OBJECT_CONSUMERS_GAUGE = "activeExportS3ObjectConsumers";
@@ -193,8 +200,8 @@ public class DataFileScheduler implements Runnable {
                 exportFileSuccessCounter.increment();
                 // Update global state
                 updateState(dataFilePartition.getExportArn(), dataFilePartition.getProgressState().get().getLoaded());
-                // After global state is updated, mask the partition as completed.
-                coordinator.completePartition(dataFilePartition);
+                // After global state is updated, mark the partition as completed.
+                coordinator.completePartitionWithRetries(dataFilePartition, COMPLETE_PARTITION_MAX_RETRIES);
 
             } else {
                 // The data loader must have already done one last checkpointing.
@@ -242,14 +249,42 @@ public class DataFileScheduler implements Runnable {
                 coordinator.saveProgressStateForPartition(globalState, null);
                 // if all load are completed.
                 if (streamArn != null && loadStatus.getLoadedFiles() >= loadStatus.getTotalFiles()) {
-                    LOG.info("All Exports are done, streaming can continue...");
-                    coordinator.createPartition(new GlobalState(streamArn, Optional.empty()));
+                    if (hasOutstandingDataFilePartitions()) {
+                        LOG.warn("Counter indicates all exports are done (loaded {} >= total {}), " +
+                                "but there are still outstanding data file partitions. " +
+                                "Deferring stream gate until all partitions are completed.",
+                                loadStatus.getLoadedFiles(), loadStatus.getTotalFiles());
+                    } else {
+                        LOG.info("All Exports are done, streaming can continue...");
+                        coordinator.createPartition(new GlobalState(streamArn, Optional.empty()));
+                    }
                 }
                 break;
             } catch (Exception e) {
                 LOG.error("Failed to update the global status, looks like the status was out of date, will retry..");
             }
         }
+    }
+
+    /**
+     * Checks whether any data file partitions are still outstanding (ASSIGNED or UNASSIGNED).
+     * This is a safety check to prevent the export-complete gate from opening prematurely
+     * when the loaded files counter has been over-incremented due to retried file completions.
+     *
+     * @return true if there are data file partitions that have not yet been completed.
+     */
+    private boolean hasOutstandingDataFilePartitions() {
+        final List<EnhancedSourcePartition> dataFilePartitions = coordinator.queryAllPartitions(DataFilePartition.PARTITION_TYPE);
+        for (final EnhancedSourcePartition partition : dataFilePartitions) {
+            if (partition.getSourcePartitionStoreItem() != null) {
+                final SourcePartitionStatus status = partition.getSourcePartitionStoreItem().getSourcePartitionStatus();
+                if (status == SourcePartitionStatus.ASSIGNED || status == SourcePartitionStatus.UNASSIGNED) {
+                    LOG.info("Found outstanding data file partition with status {}: {}", status, partition.getPartitionKey());
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
 }
