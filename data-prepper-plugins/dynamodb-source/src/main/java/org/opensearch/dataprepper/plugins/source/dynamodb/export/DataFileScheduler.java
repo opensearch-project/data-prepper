@@ -47,11 +47,6 @@ public class DataFileScheduler implements Runnable {
      */
     private static final int DEFAULT_LEASE_INTERVAL_MILLIS = 2_000;
 
-    /**
-     * Maximum retries for completing a partition when version conflicts occur
-     */
-    private static final int COMPLETE_PARTITION_MAX_RETRIES = 3;
-
     static final String EXPORT_S3_OBJECTS_PROCESSED_COUNT = "exportS3ObjectsProcessed";
     static final String ACTIVE_EXPORT_S3_OBJECT_CONSUMERS_GAUGE = "activeExportS3ObjectConsumers";
 
@@ -201,7 +196,7 @@ public class DataFileScheduler implements Runnable {
                 // Update global state
                 updateState(dataFilePartition.getExportArn(), dataFilePartition.getProgressState().get().getLoaded());
                 // After global state is updated, mark the partition as completed.
-                coordinator.completePartitionWithRetries(dataFilePartition, COMPLETE_PARTITION_MAX_RETRIES);
+                coordinator.completePartition(dataFilePartition);
 
             } else {
                 // The data loader must have already done one last checkpointing.
@@ -255,7 +250,7 @@ public class DataFileScheduler implements Runnable {
                                 "Deferring stream gate until all partitions are completed.",
                                 loadStatus.getLoadedFiles(), loadStatus.getTotalFiles());
                     } else {
-                        LOG.info("All Exports are done, streaming can continue...");
+                        LOG.info("All Exports are done, streaming can continue");
                         coordinator.createPartition(new GlobalState(streamArn, Optional.empty()));
                     }
                 }

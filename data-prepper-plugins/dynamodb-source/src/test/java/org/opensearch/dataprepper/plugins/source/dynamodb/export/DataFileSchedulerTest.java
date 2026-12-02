@@ -134,7 +134,6 @@ class DataFileSchedulerTest {
 
         lenient().when(coordinator.createPartition(any(EnhancedSourcePartition.class))).thenReturn(true);
         lenient().doNothing().when(coordinator).completePartition(any(EnhancedSourcePartition.class));
-        lenient().doNothing().when(coordinator).completePartitionWithRetries(any(EnhancedSourcePartition.class), eq(3));
         lenient().doNothing().when(coordinator).giveUpPartition(any(EnhancedSourcePartition.class));
         lenient().when(coordinator.queryPartitionsByStatus(eq(DataFilePartition.PARTITION_TYPE), any())).thenReturn(Collections.emptyList());
     }
@@ -168,7 +167,7 @@ class DataFileSchedulerTest {
         // Should create a partition to inform streaming can start.
         verify(coordinator).createPartition(any(GlobalState.class));
         // Should mask the partition as completed.
-        verify(coordinator).completePartitionWithRetries(any(DataFilePartition.class), eq(3));
+        verify(coordinator).completePartition(any(DataFilePartition.class));
         // Should update metrics.
         verify(exportFileSuccess).increment();
 
@@ -213,7 +212,7 @@ class DataFileSchedulerTest {
         // Should create a partition to inform streaming can start.
         verify(coordinator).createPartition(any(GlobalState.class));
         // Should mask the partition as completed.
-        verify(coordinator).completePartitionWithRetries(any(DataFilePartition.class), eq(3));
+        verify(coordinator).completePartition(any(DataFilePartition.class));
         // Should update metrics.
         verify(exportFileSuccess).increment();
 
@@ -261,7 +260,7 @@ class DataFileSchedulerTest {
         // Should create a partition to inform streaming can start.
         verify(coordinator).createPartition(any(GlobalState.class));
         // Should mask the partition as completed.
-        verify(coordinator).completePartitionWithRetries(any(DataFilePartition.class), eq(3));
+        verify(coordinator).completePartition(any(DataFilePartition.class));
         // Should update metrics.
         verify(exportFileSuccess).increment();
 
@@ -356,7 +355,7 @@ class DataFileSchedulerTest {
         // Should NOT create the stream partition because outstanding data file partitions exist
         verify(coordinator, times(0)).createPartition(any(GlobalState.class));
         // Should still complete the current partition
-        verify(coordinator).completePartitionWithRetries(any(DataFilePartition.class), eq(3));
+        verify(coordinator).completePartition(any(DataFilePartition.class));
     }
 
     @Test
@@ -385,8 +384,8 @@ class DataFileSchedulerTest {
         future.cancel(true);
         assertThat(executorService.awaitTermination(1000, TimeUnit.MILLISECONDS), equalTo(true));
 
-        // Should call completePartitionWithRetries on the coordinator
-        verify(coordinator).completePartitionWithRetries(any(DataFilePartition.class), eq(3));
+        // Should call completePartition on the coordinator (retries are internal)
+        verify(coordinator).completePartition(any(DataFilePartition.class));
         // Should still update the global state
         verify(coordinator).saveProgressStateForPartition(any(GlobalState.class), eq(null));
     }

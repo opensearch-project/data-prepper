@@ -118,20 +118,6 @@ public interface EnhancedSourceCoordinator {
     <T> void completePartition(EnhancedSourcePartition<T> partition);
 
     /**
-     * This method is used to mark a partition as COMPLETED in the coordination store, with retries
-     * on version conflicts. On each retry, the partition is re-read from the coordination store to
-     * get the current version before attempting completion again.
-     *
-     * @param partition  The partition to be updated.
-     * @param maxRetries Maximum number of attempts (must be >= 1).
-     * @param <T>        The progress state class
-     * @throws org.opensearch.dataprepper.model.source.coordinator.exceptions.PartitionUpdateException when all retries are exhausted
-     */
-    default <T> void completePartitionWithRetries(EnhancedSourcePartition<T> partition, int maxRetries) {
-        completePartition(partition);
-    }
-
-    /**
      * This method is used to mark a partition as CLOSED in the coordination store.
      * The closed partition will not be available for lease until reopen.
      * The progress state will also be updated.
