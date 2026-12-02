@@ -43,6 +43,7 @@ import org.opensearch.dataprepper.exceptions.BadRequestException;
 import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.buffer.Buffer;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.buffer.SizeOverflowException;
 import org.opensearch.dataprepper.model.configuration.PluginSetting;
 import org.opensearch.dataprepper.model.log.OpenTelemetryLog;
@@ -297,7 +298,7 @@ public class OTelLogsGrpcServiceTest {
             objectUnderTest.export(LOGS_REQUEST, responseObserver);
         }
 
-        verify(buffer, times(1)).writeBytes(bytesCaptor.capture(), eq(null), anyInt());
+        verify(buffer, times(1)).writeBytes(bytesCaptor.capture(), eq(null), anyInt(), eq(EventType.LOG));
         verify(responseObserver, times(1)).onNext(ExportLogsServiceResponse.newBuilder().build());
         verify(responseObserver, times(1)).onCompleted();
         verify(requestsReceivedCounter, times(1)).increment();

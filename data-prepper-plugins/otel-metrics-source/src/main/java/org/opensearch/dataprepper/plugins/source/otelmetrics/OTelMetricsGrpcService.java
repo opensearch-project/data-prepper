@@ -20,6 +20,7 @@ import static org.opensearch.dataprepper.plugins.otel.codec.OTelProtoCodec.DEFAU
 import org.opensearch.dataprepper.plugins.otel.codec.OTelProtoCodec;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.buffer.Buffer;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.metric.Metric;
 import org.slf4j.Logger;
@@ -105,10 +106,10 @@ public class OTelMetricsGrpcService extends MetricsServiceGrpc.MetricsServiceImp
                     Map<String, ExportMetricsServiceRequest> requestsMap =
                         oTelProtoDecoder.splitExportMetricsServiceRequestByKeys(request, bufferPartitionKeys);
                     for (Map.Entry<String, ExportMetricsServiceRequest> entry: requestsMap.entrySet()) {
-                        buffer.writeBytes(entry.getValue().toByteArray(), entry.getKey(), bufferWriteTimeoutInMillis);
+                        buffer.writeBytes(entry.getValue().toByteArray(), entry.getKey(), bufferWriteTimeoutInMillis, EventType.METRIC);
                     }
                 } else {
-                    buffer.writeBytes(request.toByteArray(), null, bufferWriteTimeoutInMillis);
+                    buffer.writeBytes(request.toByteArray(), null, bufferWriteTimeoutInMillis, EventType.METRIC);
                 }
             } else {
                 Collection<Record<? extends Metric>> metrics;
