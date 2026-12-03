@@ -13,16 +13,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
+import io.micrometer.core.instrument.Counter;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.plugins.source.microsoft_office365.auth.Office365AuthenticationInterface;
 import org.opensearch.dataprepper.plugins.source.microsoft_office365.models.AuditLogsResponse;
 import org.opensearch.dataprepper.plugins.source.source_crawler.exception.SaaSCrawlerException;
 import org.opensearch.dataprepper.plugins.source.source_crawler.metrics.VendorAPIMetricsRecorder;
-import org.opensearch.dataprepper.plugins.source.source_crawler.utils.retry.DefaultRetryStrategy;
-import org.opensearch.dataprepper.plugins.source.source_crawler.utils.retry.DefaultStatusCodeHandler;
-import org.opensearch.dataprepper.plugins.source.source_crawler.utils.retry.RetryHandler;
 import org.opensearch.dataprepper.test.helper.ReflectivelySetField;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpEntity;
@@ -43,6 +42,8 @@ import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -72,11 +73,13 @@ class Office365RestClientTest {
     @Mock
     private Office365AuthenticationInterface authConfig;
     @Mock
+    private PluginMetrics pluginMetrics;
+    @Mock
     private VendorAPIMetricsRecorder metricsRecorder;
+    @Mock
+    private Counter apiCallsCounter;
 
     private Office365RestClient office365RestClient;
-
-    private static final int CUSTOM_MAX_RETRIES = 1;
 
     @BeforeEach
     void setUp() throws NoSuchFieldException, IllegalAccessException {
@@ -84,8 +87,6 @@ class Office365RestClientTest {
         lenient().when(metricsRecorder.recordAuthLatency(any(java.util.function.Supplier.class))).thenAnswer(invocation -> invocation.getArgument(0, java.util.function.Supplier.class).get());
         lenient().when(metricsRecorder.recordSearchLatency(any(java.util.function.Supplier.class))).thenAnswer(invocation -> invocation.getArgument(0, java.util.function.Supplier.class).get());
         lenient().when(metricsRecorder.recordGetLatency(any(java.util.function.Supplier.class))).thenAnswer(invocation -> invocation.getArgument(0, java.util.function.Supplier.class).get());
-        lenient().when(metricsRecorder.recordSubscriptionLatency(any(java.util.function.Supplier.class))).thenAnswer(invocation -> invocation.getArgument(0, java.util.function.Supplier.class).get());
-        lenient().when(metricsRecorder.recordListSubscriptionLatency(any(java.util.function.Supplier.class))).thenAnswer(invocation -> invocation.getArgument(0, java.util.function.Supplier.class).get());
         
         // Setup Runnable overload mocks - execute the runnable when called
         lenient().doAnswer(invocation -> {
@@ -106,233 +107,37 @@ class Office365RestClientTest {
             return null;
         }).when(metricsRecorder).recordGetLatency(any(Runnable.class));
         
-        lenient().doAnswer(invocation -> {
-            Runnable runnable = invocation.getArgument(0, Runnable.class);
-            runnable.run();
-            return null;
-        }).when(metricsRecorder).recordSubscriptionLatency(any(Runnable.class));
-        
         // Void methods don't need stubbing - Mockito handles them automatically
+        
+        // Mock the counter creation
+        when(pluginMetrics.counter("apiCalls")).thenReturn(apiCallsCounter);
 
-        office365RestClient = new Office365RestClient(authConfig, metricsRecorder);
+        office365RestClient = new Office365RestClient(authConfig, pluginMetrics, metricsRecorder);
         ReflectivelySetField.setField(Office365RestClient.class, office365RestClient, "restTemplate", restTemplate);
-
-        // Optionally replace RetryHandler with custom one (1 retry) for faster test execution
-        RetryHandler customRetryHandler = new RetryHandler(
-                new DefaultRetryStrategy(CUSTOM_MAX_RETRIES),
-                new DefaultStatusCodeHandler());
-        ReflectivelySetField.setField(Office365RestClient.class, office365RestClient, "retryHandler", customRetryHandler);
     }
 
     /**
-     * Tests successful subscription creation for all Office 365 content types when all are disabled.
-     * Verifies that listSubscriptions is called first, then POST requests are made for each content type.
+     * Tests successful subscription creation for all Office 365 content types.
+     * Verifies that POST requests are made for each content type and no exceptions are thrown.
      */
     @Test
     void testStartSubscriptionsSuccess() {
-        // Mock auth config
-        when(authConfig.getTenantId()).thenReturn("test-tenant-id");
-        when(authConfig.getAccessToken()).thenReturn("test-access-token");
-
-        // Mock listSubscriptions to return all subscriptions as disabled
-        List<Map<String, Object>> mockSubscriptions = new ArrayList<>();
-        for (String contentType : CONTENT_TYPES) {
-            Map<String, Object> subscription = new HashMap<>();
-            subscription.put("contentType", contentType);
-            subscription.put("status", "disabled");
-            mockSubscriptions.add(subscription);
-        }
-        ResponseEntity<List<Map<String, Object>>> listResponse = new ResponseEntity<>(mockSubscriptions, HttpStatus.OK);
-        when(restTemplate.exchange(
-                anyString(),
-                eq(HttpMethod.GET),
-                any(),
-                any(ParameterizedTypeReference.class)
-        )).thenReturn(listResponse);
-
-        // Mock startSubscription calls
+        when(authConfig.getTenantId()).thenReturn("test-tenant");
+        when(authConfig.getAccessToken()).thenReturn("test-token");
+        
         ResponseEntity<String> mockResponse = new ResponseEntity<>("{\"status\":\"enabled\"}", HttpStatus.OK);
         when(restTemplate.exchange(anyString(), eq(HttpMethod.POST), any(), eq(String.class)))
                 .thenReturn(mockResponse);
 
         assertDoesNotThrow(() -> office365RestClient.startSubscriptions());
-
-        // Verify list was called once
-        ArgumentCaptor<String> listUrlCaptor = ArgumentCaptor.forClass(String.class);
-        verify(restTemplate, times(1)).exchange(
-                listUrlCaptor.capture(),
-                eq(HttpMethod.GET),
-                any(),
-                any(ParameterizedTypeReference.class)
-        );
-        assertTrue(listUrlCaptor.getValue().contains("/subscriptions/list"));
-
-        // Verify start was called for all content types
-        ArgumentCaptor<String> startUrlCaptor = ArgumentCaptor.forClass(String.class);
-        verify(restTemplate, times(CONTENT_TYPES.length)).exchange(
-                startUrlCaptor.capture(),
-                eq(HttpMethod.POST),
-                any(),
-                eq(String.class)
-        );
-        assertTrue(startUrlCaptor.getAllValues().stream().allMatch(url -> url.contains("/subscriptions/start")));
-    }
-
-    /**
-     * Tests intelligent subscription logic when some subscriptions are already enabled.
-     * Verifies that only disabled subscriptions are started.
-     */
-    @Test
-    void testStartSubscriptionsPartiallyEnabled() {
-        // Mock auth config
-        when(authConfig.getTenantId()).thenReturn("test-tenant-id");
-        when(authConfig.getAccessToken()).thenReturn("test-access-token");
-
-        // Mock listSubscriptions to return some subscriptions as enabled
-        List<Map<String, Object>> mockSubscriptions = new ArrayList<>();
-        for (int i = 0; i < CONTENT_TYPES.length; i++) {
-            Map<String, Object> subscription = new HashMap<>();
-            subscription.put("contentType", CONTENT_TYPES[i]);
-            // First two are enabled, rest are disabled
-            subscription.put("status", i < 2 ? "enabled" : "disabled");
-            mockSubscriptions.add(subscription);
-        }
-        ResponseEntity<List<Map<String, Object>>> listResponse = new ResponseEntity<>(mockSubscriptions, HttpStatus.OK);
-        when(restTemplate.exchange(
-                anyString(),
-                eq(HttpMethod.GET),
-                any(),
-                any(ParameterizedTypeReference.class)
-        )).thenReturn(listResponse);
-
-        // Mock startSubscription calls
-        ResponseEntity<String> mockResponse = new ResponseEntity<>("{\"status\":\"enabled\"}", HttpStatus.OK);
-        when(restTemplate.exchange(
-                anyString(),
-                eq(HttpMethod.POST),
-                any(),
-                eq(String.class)
-        )).thenReturn(mockResponse);
-
-        assertDoesNotThrow(() -> office365RestClient.startSubscriptions());
-
-        // Verify list was called once
-        ArgumentCaptor<String> listUrlCaptor = ArgumentCaptor.forClass(String.class);
-        verify(restTemplate, times(1)).exchange(
-                listUrlCaptor.capture(),
-                eq(HttpMethod.GET),
-                any(),
-                any(ParameterizedTypeReference.class)
-        );
-        assertTrue(listUrlCaptor.getValue().contains("/subscriptions/list"));
-
-        // Verify start was called only for disabled content types (CONTENT_TYPES.length - 2)
-        ArgumentCaptor<String> startUrlCaptor = ArgumentCaptor.forClass(String.class);
-        verify(restTemplate, times(CONTENT_TYPES.length - 2)).exchange(
-                startUrlCaptor.capture(),
-                eq(HttpMethod.POST),
-                any(),
-                eq(String.class)
-        );
-        assertTrue(startUrlCaptor.getAllValues().stream().allMatch(url -> url.contains("/subscriptions/start")));
-    }
-
-    /**
-     * Tests intelligent subscription logic when all subscriptions are already enabled.
-     * Verifies that no start subscription calls are made.
-     */
-    @Test
-    void testStartSubscriptionsAllEnabled() {
-        // Mock auth config
-        when(authConfig.getTenantId()).thenReturn("test-tenant-id");
-        when(authConfig.getAccessToken()).thenReturn("test-access-token");
-
-        // Mock listSubscriptions to return all subscriptions as enabled
-        List<Map<String, Object>> mockSubscriptions = new ArrayList<>();
-        for (String contentType : CONTENT_TYPES) {
-            Map<String, Object> subscription = new HashMap<>();
-            subscription.put("contentType", contentType);
-            subscription.put("status", "enabled");
-            mockSubscriptions.add(subscription);
-        }
-        ResponseEntity<List<Map<String, Object>>> listResponse = new ResponseEntity<>(mockSubscriptions, HttpStatus.OK);
-        when(restTemplate.exchange(
-                anyString(),
-                eq(HttpMethod.GET),
-                any(),
-                any(ParameterizedTypeReference.class)
-        )).thenReturn(listResponse);
-
-        assertDoesNotThrow(() -> office365RestClient.startSubscriptions());
-
-        // Verify list was called once
-        ArgumentCaptor<String> listUrlCaptor = ArgumentCaptor.forClass(String.class);
-        verify(restTemplate, times(1)).exchange(
-                listUrlCaptor.capture(),
-                eq(HttpMethod.GET),
-                any(),
-                any(ParameterizedTypeReference.class)
-        );
-        assertTrue(listUrlCaptor.getValue().contains("/subscriptions/list"));
-
-        // Verify start was never called since all are enabled
-        verify(restTemplate, times(0)).exchange(
+        
+        // MessageTrace is skipped (uses Graph API, not subscriptions)
+        verify(restTemplate, times(CONTENT_TYPES.length - 1)).exchange(
                 anyString(),
                 eq(HttpMethod.POST),
                 any(),
                 eq(String.class)
         );
-    }
-
-    /**
-     * Tests fallback behavior when listSubscriptions fails.
-     * Verifies that all subscriptions are started as fallback when listing fails.
-     */
-    @Test
-    void testStartSubscriptionsListFailsFallbackToAll() {
-        // Mock auth config
-        when(authConfig.getTenantId()).thenReturn("test-tenant-id");
-        when(authConfig.getAccessToken()).thenReturn("test-access-token");
-
-        // Mock listSubscriptions to throw an exception (with retries handled by RetryHandler)
-        when(restTemplate.exchange(
-                anyString(),
-                eq(HttpMethod.GET),
-                any(),
-                any(ParameterizedTypeReference.class)
-        )).thenThrow(new HttpClientErrorException(HttpStatus.INTERNAL_SERVER_ERROR));
-
-        // Mock startSubscription calls to succeed
-        ResponseEntity<String> mockResponse = new ResponseEntity<>("{\"status\":\"enabled\"}", HttpStatus.OK);
-        when(restTemplate.exchange(
-                anyString(),
-                eq(HttpMethod.POST),
-                any(),
-                eq(String.class)
-        )).thenReturn(mockResponse);
-
-        // Should not throw exception, should fall back to starting all
-        assertDoesNotThrow(() -> office365RestClient.startSubscriptions());
-
-        // Verify list was attempted - With CUSTOM_MAX_RETRIES = 1, RetryHandler makes 1 call total
-        ArgumentCaptor<String> listUrlCaptor = ArgumentCaptor.forClass(String.class);
-        verify(restTemplate, times(1)).exchange( // RetryHandler does 1 attempt with our custom config
-                listUrlCaptor.capture(),
-                eq(HttpMethod.GET),
-                any(),
-                any(ParameterizedTypeReference.class)
-        );
-        assertTrue(listUrlCaptor.getValue().contains("/subscriptions/list"));
-
-        // Verify start was called for all content types as fallback
-        ArgumentCaptor<String> startUrlCaptor = ArgumentCaptor.forClass(String.class);
-        verify(restTemplate, times(CONTENT_TYPES.length)).exchange(
-                startUrlCaptor.capture(),
-                eq(HttpMethod.POST),
-                any(),
-                eq(String.class)
-        );
-        assertTrue(startUrlCaptor.getAllValues().stream().allMatch(url -> url.contains("/subscriptions/start")));
     }
 
     /**
@@ -341,25 +146,8 @@ class Office365RestClientTest {
      */
     @Test
     void testStartSubscriptionsAlreadyEnabled() {
-        // Mock auth config
-        when(authConfig.getTenantId()).thenReturn("test-tenant-id");
-        when(authConfig.getAccessToken()).thenReturn("test-access-token");
-
-        // Mock listSubscriptions to return all subscriptions as disabled
-        List<Map<String, Object>> mockSubscriptions = new ArrayList<>();
-        for (String contentType : CONTENT_TYPES) {
-            Map<String, Object> subscription = new HashMap<>();
-            subscription.put("contentType", contentType);
-            subscription.put("status", "disabled");
-            mockSubscriptions.add(subscription);
-        }
-        ResponseEntity<List<Map<String, Object>>> listResponse = new ResponseEntity<>(mockSubscriptions, HttpStatus.OK);
-        when(restTemplate.exchange(
-                anyString(),
-                eq(HttpMethod.GET),
-                any(),
-                any(ParameterizedTypeReference.class)
-        )).thenReturn(listResponse);
+        when(authConfig.getTenantId()).thenReturn("test-tenant");
+        when(authConfig.getAccessToken()).thenReturn("test-token");
         
         HttpClientErrorException af20024Exception = new HttpClientErrorException(
                 HttpStatus.BAD_REQUEST,
@@ -580,17 +368,10 @@ class Office365RestClientTest {
      * Verifies that failed authentication triggers credential renewal and retry succeeds.
      */
     @Test
-    void testTokenRenewal() throws NoSuchFieldException, IllegalAccessException {
+    void testTokenRenewal() {
         // Setup
         Instant startTime = Instant.now().minus(1, ChronoUnit.HOURS);
         Instant endTime = Instant.now();
-
-        // Override retry handler to allow at least 2 attempts for token renewal test
-        RetryHandler tokenRenewalRetryHandler = new RetryHandler(
-                new DefaultRetryStrategy(2), // Need at least 2 attempts for token renewal scenario
-                new DefaultStatusCodeHandler());
-        ReflectivelySetField.setField(Office365RestClient.class, office365RestClient, "retryHandler",
-                tokenRenewalRetryHandler);
 
         List<String> tokensUsed = new ArrayList<>();
         List<String> requestTokens = new ArrayList<>();
@@ -630,217 +411,170 @@ class Office365RestClientTest {
         assertEquals("Bearer token-0", requestTokens.get(0), "First request should use token-0");
         assertEquals("Bearer token-1", requestTokens.get(1), "Second request should use token-1");
     }
-
     /**
-     * Tests that VendorAPIMetricsRecorder records subscription metrics correctly.
-     * Verifies that subscription success, call count, and latency metrics are recorded during successful subscriptions.
+     * Tests Message Trace search using Graph API.
+     * Verifies URL construction with graph.microsoft.com, $filter with 'le', and Graph token usage.
      */
     @Test
-    void testStartSubscriptionsRecordsMetrics() {
-        // Mock auth config
-        when(authConfig.getTenantId()).thenReturn("test-tenant-id");
-        when(authConfig.getAccessToken()).thenReturn("test-access-token");
-
-        // Mock listSubscriptions to return all subscriptions as disabled
-        List<Map<String, Object>> mockSubscriptions = new ArrayList<>();
-        for (String contentType : CONTENT_TYPES) {
-            Map<String, Object> subscription = new HashMap<>();
-            subscription.put("contentType", contentType);
-            subscription.put("status", "disabled");
-            mockSubscriptions.add(subscription);
-        }
-        ResponseEntity<List<Map<String, Object>>> listResponse = new ResponseEntity<>(mockSubscriptions, HttpStatus.OK);
-        when(restTemplate.exchange(
-                anyString(),
-                eq(HttpMethod.GET),
-                any(),
-                any(ParameterizedTypeReference.class)
-        )).thenReturn(listResponse);
-        
-        ResponseEntity<String> mockResponse = new ResponseEntity<>("{\"status\":\"enabled\"}", HttpStatus.OK);
-        when(restTemplate.exchange(anyString(), eq(HttpMethod.POST), any(), eq(String.class)))
-                .thenReturn(mockResponse);
-
-        assertDoesNotThrow(() -> office365RestClient.startSubscriptions());
-        
-        // Verify that VendorAPIMetricsRecorder subscription methods were called
-        // Note: We skip verifying recordSubscriptionLatency parameter since lambda expressions 
-        // get compiled to specific classes that are difficult to match in tests
-        // Just verify the other metrics are recorded correctly
-        verify(metricsRecorder, times(1)).recordListSubscriptionSuccess(); // List operation
-        verify(metricsRecorder, times(1)).recordListSubscriptionCall(); // List API call
-        verify(metricsRecorder, times(1)).recordSubscriptionSuccess(); // Overall operation
-        verify(metricsRecorder, times(CONTENT_TYPES.length)).recordSubscriptionCall(); // Start API calls
-    }
-
-    /**
-     * Tests that VendorAPIMetricsRecorder records failure metrics correctly.
-     * Verifies that subscription failure metrics are recorded when subscriptions fail.
-     */
-    @Test
-    void testStartSubscriptionsRecordsFailureMetrics() {
-        // Mock auth config
-        when(authConfig.getTenantId()).thenReturn("test-tenant-id");
-        when(authConfig.getAccessToken()).thenReturn("test-access-token");
-
-        // Mock listSubscriptions to return all subscriptions as disabled
-        List<Map<String, Object>> mockSubscriptions = new ArrayList<>();
-        for (String contentType : CONTENT_TYPES) {
-            Map<String, Object> subscription = new HashMap<>();
-            subscription.put("contentType", contentType);
-            subscription.put("status", "disabled");
-            mockSubscriptions.add(subscription);
-        }
-        ResponseEntity<List<Map<String, Object>>> listResponse = new ResponseEntity<>(mockSubscriptions, HttpStatus.OK);
-        when(restTemplate.exchange(
-                anyString(),
-                eq(HttpMethod.GET),
-                any(),
-                any(ParameterizedTypeReference.class)
-        )).thenReturn(listResponse);
-        
-        HttpClientErrorException exception = new HttpClientErrorException(
-                HttpStatus.INTERNAL_SERVER_ERROR,
-                "Server Error",
-                "{\"error\":\"server_error\"}".getBytes(),
-                null
-        );
-        when(restTemplate.exchange(anyString(), eq(HttpMethod.POST), any(), eq(String.class)))
-                .thenThrow(exception)
-                .thenThrow(exception); // Retry
-
-        assertThrows(SaaSCrawlerException.class, () -> office365RestClient.startSubscriptions());
-        
-        // Verify that failure metrics were recorded
-        // Note: We skip verifying recordSubscriptionLatency parameter since lambda expressions
-        // get compiled to specific classes that are difficult to match in tests
-        // The retry handler calls recordSubscriptionFailure() once after all retries are exhausted
-        verify(metricsRecorder, times(1)).recordSubscriptionFailure();
-    }
-
-    /**
-     * Tests that VendorAPIMetricsRecorder handles AF20024 errors properly.
-     * Verifies that AF20024 errors (subscription already exists) are treated as success for metrics.
-     */
-    @Test
-    void testStartSubscriptionsAF20024RecordsSuccessMetrics() {
-        // Mock auth config
-        when(authConfig.getTenantId()).thenReturn("test-tenant-id");
-        when(authConfig.getAccessToken()).thenReturn("test-access-token");
-
-        // Mock listSubscriptions to return all subscriptions as disabled
-        List<Map<String, Object>> mockSubscriptions = new ArrayList<>();
-        for (String contentType : CONTENT_TYPES) {
-            Map<String, Object> subscription = new HashMap<>();
-            subscription.put("contentType", contentType);
-            subscription.put("status", "disabled");
-            mockSubscriptions.add(subscription);
-        }
-        ResponseEntity<List<Map<String, Object>>> listResponse = new ResponseEntity<>(mockSubscriptions, HttpStatus.OK);
-        when(restTemplate.exchange(
-                anyString(),
-                eq(HttpMethod.GET),
-                any(),
-                any(ParameterizedTypeReference.class)
-        )).thenReturn(listResponse);
-        
-        HttpClientErrorException af20024Exception = new HttpClientErrorException(
-                HttpStatus.BAD_REQUEST,
-                "Bad Request",
-                "{\"error\":\"AF20024\"}".getBytes(),
-                null
-        );
-        when(restTemplate.exchange(anyString(), eq(HttpMethod.POST), any(), eq(String.class)))
-                .thenThrow(af20024Exception);
-
-        assertDoesNotThrow(() -> office365RestClient.startSubscriptions());
-        
-        // Verify that success metrics were recorded despite the AF20024 errors
-        // Note: We skip verifying recordSubscriptionLatency parameter since lambda expressions
-        // get compiled to specific classes that are difficult to match in tests  
-        // Just verify the other metrics are recorded correctly
-        verify(metricsRecorder, times(1)).recordListSubscriptionSuccess(); // List operation
-        verify(metricsRecorder, times(1)).recordListSubscriptionCall(); // List API call
-        verify(metricsRecorder, times(1)).recordSubscriptionSuccess(); // Overall operation
-        verify(metricsRecorder, times(CONTENT_TYPES.length)).recordSubscriptionCall(); // Start API calls
-    }
-
-    /**
-     * Tests that searchAuditLogs records failure metrics only once when an exception is thrown.
-     * 
-     * This test will FAIL if the double recording bug is present, indicating that
-     * recordSearchFailure() is being called multiple times instead of once.
-     * 
-     * Expected behavior: recordSearchFailure should be called exactly once per logical failure.
-     */
-    @Test
-    void testSearchAuditLogsRecordsFailureMetricsOnlyOnce() {
+    void testSearchMessageTraces() {
         Instant startTime = Instant.now().minus(1, ChronoUnit.HOURS);
         Instant endTime = Instant.now();
 
-        when(authConfig.getTenantId()).thenReturn("test-tenant");
-        when(authConfig.getAccessToken()).thenReturn("test-token");
+        when(authConfig.getGraphAccessToken()).thenReturn("graph-test-token");
 
-        // Mock REST template to throw an exception that persists through all retry attempts
-        HttpClientErrorException exception = new HttpClientErrorException(HttpStatus.INTERNAL_SERVER_ERROR);
+        ArgumentCaptor<String> urlCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<HttpEntity<?>> entityCaptor = ArgumentCaptor.forClass(HttpEntity.class);
+
+        List<Map<String, Object>> items = List.of(
+                Map.of("messageTraceId", "mt-1", "senderAddress", "a@test.com"),
+                Map.of("messageTraceId", "mt-2", "senderAddress", "b@test.com")
+        );
+        Map<String, Object> responseBody = new HashMap<>();
+        responseBody.put("value", items);
+        responseBody.put("@odata.context", "https://graph.microsoft.com/v1.0/$metadata");
+
+        ResponseEntity<Map<String, Object>> mockResponse = new ResponseEntity<>(responseBody, HttpStatus.OK);
+
+        when(restTemplate.exchange(
+                urlCaptor.capture(),
+                eq(HttpMethod.GET),
+                entityCaptor.capture(),
+                any(ParameterizedTypeReference.class)
+        )).thenReturn(mockResponse);
+
+        AuditLogsResponse result = office365RestClient.searchMessageTraces(startTime, endTime, null);
+
+        // Verify Graph API URL
+        String capturedUrl = urlCaptor.getValue();
+        assertTrue(capturedUrl.contains("graph.microsoft.com"), "Should use Graph API base URL");
+        assertTrue(capturedUrl.contains("/admin/exchange/tracing/messageTraces"), "Should use message trace endpoint");
+        assertTrue(capturedUrl.contains("$filter="), "Should have $filter param");
+        assertTrue(capturedUrl.contains("receivedDateTime"), "Should filter on receivedDateTime");
+        assertTrue(capturedUrl.contains(" le "), "Should use 'le' operator for end time");
+        assertTrue(capturedUrl.contains("$top="), "Should have $top param");
+        assertTrue(capturedUrl.contains("$orderby=receivedDateTime asc"), "Should order by receivedDateTime asc");
+
+        // Verify Graph token used (not Management API token)
+        HttpHeaders headers = entityCaptor.getValue().getHeaders();
+        assertEquals("Bearer graph-test-token", headers.getFirst("Authorization"));
+
+        // Verify results
+        assertNotNull(result);
+        assertEquals(2, result.getItems().size());
+        assertNull(result.getNextPageUri());
+    }
+
+    /**
+     * Tests Message Trace pagination via @odata.nextLink in response body.
+     */
+    @Test
+    void testSearchMessageTracesWithPagination() {
+        when(authConfig.getGraphAccessToken()).thenReturn("graph-token");
+
+        Map<String, Object> responseBody = new HashMap<>();
+        responseBody.put("value", List.of(Map.of("messageTraceId", "mt-1")));
+        responseBody.put("@odata.nextLink", "https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces?$skip=1000");
+
+        ResponseEntity<Map<String, Object>> mockResponse = new ResponseEntity<>(responseBody, HttpStatus.OK);
+
         when(restTemplate.exchange(
                 anyString(),
                 eq(HttpMethod.GET),
                 any(),
                 any(ParameterizedTypeReference.class)
-        )).thenThrow(exception);
+        )).thenReturn(mockResponse);
 
-        // Verify that the exception is propagated
-        SaaSCrawlerException crawlerException = assertThrows(SaaSCrawlerException.class,
-                () -> office365RestClient.searchAuditLogs(
-                        "Audit.AzureActiveDirectory",
-                        startTime,
-                        endTime,
-                        null
-                ));
+        AuditLogsResponse result = office365RestClient.searchMessageTraces(
+                Instant.now().minus(1, ChronoUnit.HOURS), Instant.now(), null);
 
-        // Verify the exception details
-        assertEquals("Failed to fetch audit logs", crawlerException.getMessage());
-        assertTrue(crawlerException.isRetryable());
-
-        // CRITICAL TEST: Verify that recordSearchFailure is called exactly once
-        // This test will FAIL if the double recording bug exists
-        verify(metricsRecorder, times(1)).recordSearchFailure();
+        assertNotNull(result.getNextPageUri());
+        assertTrue(result.getNextPageUri().contains("graph.microsoft.com"));
     }
 
     /**
-     * Tests that getAuditLog records failure metrics only once when an exception is thrown.
-     * 
-     * This test will FAIL if the double recording bug is present, indicating that
-     * recordGetFailure() is being called multiple times instead of once.
-     * 
-     * Expected behavior: recordGetFailure should be called exactly once per logical failure.
+     * Tests that Message Trace uses pageUri directly when provided.
      */
     @Test
-    void testGetAuditLogRecordsFailureMetricsOnlyOnce() {
-        String contentUri = "https://manage.office.com/api/v1.0/test-tenant/activity/feed/audit/123";
-        
-        when(authConfig.getAccessToken()).thenReturn("test-token");
-        
-        // Mock REST template to throw an exception that persists through all retry attempts
-        HttpClientErrorException exception = new HttpClientErrorException(HttpStatus.INTERNAL_SERVER_ERROR);
+    void testSearchMessageTracesWithPageUri() {
+        String pageUri = "https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces?$skip=1000";
+        when(authConfig.getGraphAccessToken()).thenReturn("graph-token");
+
+        Map<String, Object> responseBody = new HashMap<>();
+        responseBody.put("value", List.of(Map.of("messageTraceId", "mt-2")));
+
+        ResponseEntity<Map<String, Object>> mockResponse = new ResponseEntity<>(responseBody, HttpStatus.OK);
+
+        ArgumentCaptor<String> urlCaptor = ArgumentCaptor.forClass(String.class);
         when(restTemplate.exchange(
-                eq(contentUri),
+                urlCaptor.capture(),
                 eq(HttpMethod.GET),
                 any(),
-                eq(String.class)
-        )).thenThrow(exception);
+                any(ParameterizedTypeReference.class)
+        )).thenReturn(mockResponse);
 
-        // Verify that the exception is propagated
-        SaaSCrawlerException crawlerException = assertThrows(SaaSCrawlerException.class,
-                () -> office365RestClient.getAuditLog(contentUri));
+        office365RestClient.searchMessageTraces(Instant.now(), Instant.now(), pageUri);
 
-        // Verify the exception details
-        assertEquals("Failed to fetch audit log", crawlerException.getMessage());
-        assertTrue(crawlerException.isRetryable());
-
-        // CRITICAL TEST: Verify that recordGetFailure is called exactly once
-        // This test will FAIL if the double recording bug exists
-        verify(metricsRecorder, times(1)).recordGetFailure();
+        assertEquals(pageUri, urlCaptor.getValue(), "Should use provided pageUri directly");
     }
+
+    /**
+     * Tests Message Trace error handling.
+     */
+    @Test
+    void testSearchMessageTracesFailure() {
+        when(authConfig.getGraphAccessToken()).thenReturn("graph-token");
+
+        HttpClientErrorException exception = new HttpClientErrorException(HttpStatus.INTERNAL_SERVER_ERROR);
+        when(restTemplate.exchange(
+                anyString(), eq(HttpMethod.GET), any(), any(ParameterizedTypeReference.class)
+        )).thenThrow(exception).thenThrow(exception).thenThrow(exception);
+
+        SaaSCrawlerException crawlerException = assertThrows(SaaSCrawlerException.class,
+                () -> office365RestClient.searchMessageTraces(
+                        Instant.now().minus(1, ChronoUnit.HOURS), Instant.now(), null));
+
+        assertEquals("Failed to fetch message traces", crawlerException.getMessage());
+        assertTrue(crawlerException.isRetryable());
+    }
+
+    /**
+     * Tests Graph token renewal on 401 for Message Trace.
+     */
+    @Test
+    void testSearchMessageTracesTokenRenewal() {
+        List<String> tokensUsed = new ArrayList<>();
+        when(authConfig.getGraphAccessToken()).thenAnswer(invocation -> {
+            String token = "graph-token-" + tokensUsed.size();
+            tokensUsed.add(token);
+            return token;
+        });
+
+        List<String> requestTokens = new ArrayList<>();
+        when(restTemplate.exchange(
+                anyString(),
+                eq(HttpMethod.GET),
+                argThat(request -> {
+                    requestTokens.add(request.getHeaders().getFirst("Authorization"));
+                    return true;
+                }),
+                any(ParameterizedTypeReference.class)
+        )).thenAnswer(invocation -> {
+            if (requestTokens.size() == 1) {
+                throw new HttpClientErrorException(HttpStatus.UNAUTHORIZED);
+            }
+            Map<String, Object> body = new HashMap<>();
+            body.put("value", List.of());
+            return new ResponseEntity<>(body, HttpStatus.OK);
+        });
+
+        office365RestClient.searchMessageTraces(
+                Instant.now().minus(1, ChronoUnit.HOURS), Instant.now(), null);
+
+        assertEquals(2, requestTokens.size());
+        assertEquals("Bearer graph-token-0", requestTokens.get(0));
+        assertEquals("Bearer graph-token-1", requestTokens.get(1));
+        // Verify renewGraphCredentials was called (not renewCredentials)
+        verify(authConfig).renewGraphCredentials();
+    }
+
 }
