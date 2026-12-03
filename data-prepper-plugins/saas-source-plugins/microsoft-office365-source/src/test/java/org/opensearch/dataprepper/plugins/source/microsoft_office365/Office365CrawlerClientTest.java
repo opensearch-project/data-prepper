@@ -62,6 +62,7 @@ import static org.mockito.Mockito.never;
 import static org.opensearch.dataprepper.plugins.source.source_crawler.utils.MetricsHelper.REQUEST_ERRORS;
 import static org.opensearch.dataprepper.plugins.source.microsoft_office365.Office365CrawlerClient.NON_RETRYABLE_ERRORS;
 import static org.opensearch.dataprepper.plugins.source.microsoft_office365.Office365CrawlerClient.RETRYABLE_ERRORS;
+import static org.opensearch.dataprepper.plugins.source.microsoft_office365.utils.Constants.MESSAGE_TRACE;
 
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -409,6 +410,122 @@ class Office365CrawlerClientTest {
         assertTrue(exception.isRetryable());
         verify(mockRequestErrorsCounter).increment();
         verify(mockRetryableErrorsCounter).increment();
+    }
+
+    @Test
+    void testExecutePartitionMessageTrace() throws Exception {
+        Office365CrawlerClient client = new Office365CrawlerClient(service, sourceConfig, pluginMetrics);
+
+        when(state.getDimensionType()).thenReturn(MESSAGE_TRACE);
+
+        // Message Trace returns data directly — no contentUri, no Workload
+        AuditLogsResponse response = new AuditLogsResponse(
+                Arrays.asList(
+                        Map.of("messageTraceId", "mt-1", "senderAddress", "a@test.com", "receivedDateTime", "2025-01-01T00:00:00Z"),
+                        Map.of("messageTraceId", "mt-2", "senderAddress", "b@test.com", "receivedDateTime", "2025-01-01T00:01:00Z")
+                ), null);
+
+        when(service.searchAuditLogs(
+                eq(MESSAGE_TRACE),
+                any(Instant.class),
+                any(Instant.class),
+                isNull()
+        )).thenReturn(response);
+
+        doAnswer(invocation -> {
+            Runnable runnable = invocation.getArgument(0);
+            runnable.run();
+            return null;
+        }).when(bufferWriteLatencyTimer).record(any(Runnable.class));
+
+        ArgumentCaptor<Collection<Record<Event>>> recordsCaptor = ArgumentCaptor.forClass((Class) Collection.class);
+
+        client.executePartition(state, buffer, acknowledgementSet);
+
+        verify(buffer).writeAll(recordsCaptor.capture(), anyInt());
+        Collection<Record<Event>> capturedRecords = recordsCaptor.getValue();
+
+        assertEquals(2, capturedRecords.size());
+        for (Record<Event> record : capturedRecords) {
+            assertNotNull(record.getData());
+            assertEquals(MESSAGE_TRACE, record.getData().getMetadata().getAttribute("contentType"));
+        }
+
+        // Should NOT call getAuditLog — Message Trace data is inline
+        verify(service, never()).getAuditLog(anyString());
+    }
+
+    @Test
+    void testExecutePartitionMessageTraceWithPagination() throws Exception {
+        Office365CrawlerClient client = new Office365CrawlerClient(service, sourceConfig, pluginMetrics);
+
+        when(state.getDimensionType()).thenReturn(MESSAGE_TRACE);
+
+        AuditLogsResponse page1 = new AuditLogsResponse(
+                Arrays.asList(Map.of("messageTraceId", "mt-1")), "https://next-page");
+        AuditLogsResponse page2 = new AuditLogsResponse(
+                Arrays.asList(Map.of("messageTraceId", "mt-2")), null);
+
+        when(service.searchAuditLogs(eq(MESSAGE_TRACE), any(), any(), isNull())).thenReturn(page1);
+        when(service.searchAuditLogs(eq(MESSAGE_TRACE), any(), any(), eq("https://next-page"))).thenReturn(page2);
+
+        doAnswer(invocation -> {
+            Runnable runnable = invocation.getArgument(0);
+            runnable.run();
+            return null;
+        }).when(bufferWriteLatencyTimer).record(any(Runnable.class));
+
+        client.executePartition(state, buffer, acknowledgementSet);
+
+        // Two pages = two writeAll calls
+        verify(buffer, org.mockito.Mockito.times(2)).writeAll(any(), anyInt());
+    }
+
+    @Test
+    void testExecutePartitionMessageTraceWithAcknowledgements() throws Exception {
+        Office365CrawlerClient client = new Office365CrawlerClient(service, sourceConfig, pluginMetrics);
+
+        when(state.getDimensionType()).thenReturn(MESSAGE_TRACE);
+        when(sourceConfig.isAcknowledgments()).thenReturn(true);
+
+        AuditLogsResponse response = new AuditLogsResponse(
+                Arrays.asList(Map.of("messageTraceId", "mt-1")), null);
+
+        when(service.searchAuditLogs(eq(MESSAGE_TRACE), any(), any(), isNull())).thenReturn(response);
+
+        doAnswer(invocation -> {
+            Runnable runnable = invocation.getArgument(0);
+            runnable.run();
+            return null;
+        }).when(bufferWriteLatencyTimer).record(any(Runnable.class));
+
+        client.executePartition(state, buffer, acknowledgementSet);
+
+        verify(acknowledgementSet).add(any(Event.class));
+        verify(acknowledgementSet).complete();
+    }
+
+    @Test
+    void testExecutePartitionMessageTraceEmptyResponse() throws Exception {
+        Office365CrawlerClient client = new Office365CrawlerClient(service, sourceConfig, pluginMetrics);
+
+        when(state.getDimensionType()).thenReturn(MESSAGE_TRACE);
+
+        AuditLogsResponse response = new AuditLogsResponse(Arrays.asList(), null);
+
+        when(service.searchAuditLogs(eq(MESSAGE_TRACE), any(), any(), isNull())).thenReturn(response);
+
+        doAnswer(invocation -> {
+            Runnable runnable = invocation.getArgument(0);
+            runnable.run();
+            return null;
+        }).when(bufferWriteLatencyTimer).record(any(Runnable.class));
+
+        client.executePartition(state, buffer, acknowledgementSet);
+
+        ArgumentCaptor<Collection<Record<Event>>> recordsCaptor = ArgumentCaptor.forClass((Class) Collection.class);
+        verify(buffer).writeAll(recordsCaptor.capture(), anyInt());
+        assertTrue(recordsCaptor.getValue().isEmpty());
     }
 
     @Test

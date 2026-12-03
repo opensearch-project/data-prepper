@@ -42,6 +42,8 @@ import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -129,7 +131,8 @@ class Office365RestClientTest {
 
         assertDoesNotThrow(() -> office365RestClient.startSubscriptions());
         
-        verify(restTemplate, times(CONTENT_TYPES.length)).exchange(
+        // MessageTrace is skipped (uses Graph API, not subscriptions)
+        verify(restTemplate, times(CONTENT_TYPES.length - 1)).exchange(
                 anyString(),
                 eq(HttpMethod.POST),
                 any(),
@@ -407,6 +410,171 @@ class Office365RestClientTest {
         assertEquals(2, requestTokens.size(), "Should have made two requests");
         assertEquals("Bearer token-0", requestTokens.get(0), "First request should use token-0");
         assertEquals("Bearer token-1", requestTokens.get(1), "Second request should use token-1");
+    }
+    /**
+     * Tests Message Trace search using Graph API.
+     * Verifies URL construction with graph.microsoft.com, $filter with 'le', and Graph token usage.
+     */
+    @Test
+    void testSearchMessageTraces() {
+        Instant startTime = Instant.now().minus(1, ChronoUnit.HOURS);
+        Instant endTime = Instant.now();
+
+        when(authConfig.getGraphAccessToken()).thenReturn("graph-test-token");
+
+        ArgumentCaptor<String> urlCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<HttpEntity<?>> entityCaptor = ArgumentCaptor.forClass(HttpEntity.class);
+
+        List<Map<String, Object>> items = List.of(
+                Map.of("messageTraceId", "mt-1", "senderAddress", "a@test.com"),
+                Map.of("messageTraceId", "mt-2", "senderAddress", "b@test.com")
+        );
+        Map<String, Object> responseBody = new HashMap<>();
+        responseBody.put("value", items);
+        responseBody.put("@odata.context", "https://graph.microsoft.com/v1.0/$metadata");
+
+        ResponseEntity<Map<String, Object>> mockResponse = new ResponseEntity<>(responseBody, HttpStatus.OK);
+
+        when(restTemplate.exchange(
+                urlCaptor.capture(),
+                eq(HttpMethod.GET),
+                entityCaptor.capture(),
+                any(ParameterizedTypeReference.class)
+        )).thenReturn(mockResponse);
+
+        AuditLogsResponse result = office365RestClient.searchMessageTraces(startTime, endTime, null);
+
+        // Verify Graph API URL
+        String capturedUrl = urlCaptor.getValue();
+        assertTrue(capturedUrl.contains("graph.microsoft.com"), "Should use Graph API base URL");
+        assertTrue(capturedUrl.contains("/admin/exchange/tracing/messageTraces"), "Should use message trace endpoint");
+        assertTrue(capturedUrl.contains("$filter="), "Should have $filter param");
+        assertTrue(capturedUrl.contains("receivedDateTime"), "Should filter on receivedDateTime");
+        assertTrue(capturedUrl.contains(" le "), "Should use 'le' operator for end time");
+        assertTrue(capturedUrl.contains("$top="), "Should have $top param");
+        assertTrue(capturedUrl.contains("$orderby=receivedDateTime asc"), "Should order by receivedDateTime asc");
+
+        // Verify Graph token used (not Management API token)
+        HttpHeaders headers = entityCaptor.getValue().getHeaders();
+        assertEquals("Bearer graph-test-token", headers.getFirst("Authorization"));
+
+        // Verify results
+        assertNotNull(result);
+        assertEquals(2, result.getItems().size());
+        assertNull(result.getNextPageUri());
+    }
+
+    /**
+     * Tests Message Trace pagination via @odata.nextLink in response body.
+     */
+    @Test
+    void testSearchMessageTracesWithPagination() {
+        when(authConfig.getGraphAccessToken()).thenReturn("graph-token");
+
+        Map<String, Object> responseBody = new HashMap<>();
+        responseBody.put("value", List.of(Map.of("messageTraceId", "mt-1")));
+        responseBody.put("@odata.nextLink", "https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces?$skip=1000");
+
+        ResponseEntity<Map<String, Object>> mockResponse = new ResponseEntity<>(responseBody, HttpStatus.OK);
+
+        when(restTemplate.exchange(
+                anyString(),
+                eq(HttpMethod.GET),
+                any(),
+                any(ParameterizedTypeReference.class)
+        )).thenReturn(mockResponse);
+
+        AuditLogsResponse result = office365RestClient.searchMessageTraces(
+                Instant.now().minus(1, ChronoUnit.HOURS), Instant.now(), null);
+
+        assertNotNull(result.getNextPageUri());
+        assertTrue(result.getNextPageUri().contains("graph.microsoft.com"));
+    }
+
+    /**
+     * Tests that Message Trace uses pageUri directly when provided.
+     */
+    @Test
+    void testSearchMessageTracesWithPageUri() {
+        String pageUri = "https://graph.microsoft.com/v1.0/admin/exchange/tracing/messageTraces?$skip=1000";
+        when(authConfig.getGraphAccessToken()).thenReturn("graph-token");
+
+        Map<String, Object> responseBody = new HashMap<>();
+        responseBody.put("value", List.of(Map.of("messageTraceId", "mt-2")));
+
+        ResponseEntity<Map<String, Object>> mockResponse = new ResponseEntity<>(responseBody, HttpStatus.OK);
+
+        ArgumentCaptor<String> urlCaptor = ArgumentCaptor.forClass(String.class);
+        when(restTemplate.exchange(
+                urlCaptor.capture(),
+                eq(HttpMethod.GET),
+                any(),
+                any(ParameterizedTypeReference.class)
+        )).thenReturn(mockResponse);
+
+        office365RestClient.searchMessageTraces(Instant.now(), Instant.now(), pageUri);
+
+        assertEquals(pageUri, urlCaptor.getValue(), "Should use provided pageUri directly");
+    }
+
+    /**
+     * Tests Message Trace error handling.
+     */
+    @Test
+    void testSearchMessageTracesFailure() {
+        when(authConfig.getGraphAccessToken()).thenReturn("graph-token");
+
+        HttpClientErrorException exception = new HttpClientErrorException(HttpStatus.INTERNAL_SERVER_ERROR);
+        when(restTemplate.exchange(
+                anyString(), eq(HttpMethod.GET), any(), any(ParameterizedTypeReference.class)
+        )).thenThrow(exception).thenThrow(exception).thenThrow(exception);
+
+        SaaSCrawlerException crawlerException = assertThrows(SaaSCrawlerException.class,
+                () -> office365RestClient.searchMessageTraces(
+                        Instant.now().minus(1, ChronoUnit.HOURS), Instant.now(), null));
+
+        assertEquals("Failed to fetch message traces", crawlerException.getMessage());
+        assertTrue(crawlerException.isRetryable());
+    }
+
+    /**
+     * Tests Graph token renewal on 401 for Message Trace.
+     */
+    @Test
+    void testSearchMessageTracesTokenRenewal() {
+        List<String> tokensUsed = new ArrayList<>();
+        when(authConfig.getGraphAccessToken()).thenAnswer(invocation -> {
+            String token = "graph-token-" + tokensUsed.size();
+            tokensUsed.add(token);
+            return token;
+        });
+
+        List<String> requestTokens = new ArrayList<>();
+        when(restTemplate.exchange(
+                anyString(),
+                eq(HttpMethod.GET),
+                argThat(request -> {
+                    requestTokens.add(request.getHeaders().getFirst("Authorization"));
+                    return true;
+                }),
+                any(ParameterizedTypeReference.class)
+        )).thenAnswer(invocation -> {
+            if (requestTokens.size() == 1) {
+                throw new HttpClientErrorException(HttpStatus.UNAUTHORIZED);
+            }
+            Map<String, Object> body = new HashMap<>();
+            body.put("value", List.of());
+            return new ResponseEntity<>(body, HttpStatus.OK);
+        });
+
+        office365RestClient.searchMessageTraces(
+                Instant.now().minus(1, ChronoUnit.HOURS), Instant.now(), null);
+
+        assertEquals(2, requestTokens.size());
+        assertEquals("Bearer graph-token-0", requestTokens.get(0));
+        assertEquals("Bearer graph-token-1", requestTokens.get(1));
+        // Verify renewGraphCredentials was called (not renewCredentials)
+        verify(authConfig).renewGraphCredentials();
     }
 
 }

@@ -75,7 +75,13 @@ public class Office365Source extends CrawlerSourcePlugin {
             office365AuthProvider.initCredentials();
             
             // Only proceed with service initialization if credentials are available
-            office365Service.initializeSubscriptions();
+            try {
+                office365Service.initializeSubscriptions();
+            } catch (Exception e) {
+                LOG.warn("Failed to initialize audit log subscriptions. " +
+                        "Audit log types may not work, but Message Trace will still be attempted. Error: {}",
+                        e.getMessage());
+            }
             super.start(buffer);
         } catch (Exception e) {
             LOG.error("Error starting Office365 Source Plugin", e);

@@ -30,9 +30,16 @@ import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestTemplate;
 
 import javax.inject.Named;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+
+import org.springframework.web.util.UriComponentsBuilder;
 
 import static org.opensearch.dataprepper.logging.DataPrepperMarkers.NOISY;
 import static org.opensearch.dataprepper.plugins.source.microsoft_office365.utils.Constants.CONTENT_TYPES;
@@ -45,6 +52,13 @@ import static org.opensearch.dataprepper.plugins.source.microsoft_office365.util
 @Named
 public class Office365RestClient {
     private static final String MANAGEMENT_API_BASE_URL = "https://manage.office.com/api/v1.0/";
+    private static final String GRAPH_API_BASE_URL = "https://graph.microsoft.com/v1.0";
+    private static final String MESSAGE_TRACE_ENDPOINT = "/admin/exchange/tracing/messageTraces";
+    private static final String DATE_FIELD = "receivedDateTime";
+    private static final int MESSAGE_TRACE_PAGE_SIZE = 1000;
+    private static final int MESSAGE_TRACE_MAX_PAGE_SIZE = 5000;
+    private static final Duration MESSAGE_TRACE_MAX_QUERY_WINDOW = Duration.ofDays(10);
+    private static final DateTimeFormatter ISO_FORMATTER = DateTimeFormatter.ISO_INSTANT;
     private static final String API_CALLS = "apiCalls";
 
     private final RestTemplate restTemplate = new RestTemplate();
@@ -91,6 +105,10 @@ public class Office365RestClient {
             headers.setContentLength(0);
 
             for (String contentType : CONTENT_TYPES) {
+                // Message Trace uses Graph API, not Management API subscriptions
+                if (contentType.equals("MessageTrace")) {
+                    continue;
+                }
                 final String SUBSCRIPTION_START_URL = MANAGEMENT_API_BASE_URL + "%s/activity/feed/subscriptions/start?contentType=%s";
                 String url = String.format(SUBSCRIPTION_START_URL,
                         authConfig.getTenantId(),
@@ -209,6 +227,94 @@ public class Office365RestClient {
         });
     }
 
+
+    /**
+     * Searches for message traces using the Microsoft Graph API.
+     * Uses a different base URL, auth token (Graph scope), pagination (@odata.nextLink in body),
+     * and filter syntax (le for end time) compared to the Management API audit log search.
+     *
+     * @param startTime the start time of the search range
+     * @param endTime   the end time of the search range
+     * @param pageUri   the URI for pagination (can be null for first page)
+     * @return AuditLogsResponse containing message trace records and the next page URI
+     */
+    public AuditLogsResponse searchMessageTraces(final Instant startTime,
+                                                  final Instant endTime,
+                                                  String pageUri) {
+        final String url = pageUri != null ? pageUri : buildMessageTraceUrl(startTime, endTime);
+        log.debug("Searching message traces with URL: {}", url);
+        final HttpHeaders headers = new HttpHeaders();
+
+        return metricsRecorder.recordSearchLatency(() -> {
+            try {
+                return retryHandler.executeWithRetry(
+                        () -> {
+                            headers.setBearerAuth(authConfig.getGraphAccessToken());
+                            headers.setContentType(MediaType.APPLICATION_JSON);
+                            metricsRecorder.recordDataApiRequest();
+
+                            ResponseEntity<Map<String, Object>> response = restTemplate.exchange(
+                                    url,
+                                    HttpMethod.GET,
+                                    new HttpEntity<>(headers),
+                                    new ParameterizedTypeReference<>() {}
+                            );
+
+                            Map<String, Object> responseBody =
+                                    Optional.ofNullable(response.getBody()).orElse(Map.of());
+
+                            @SuppressWarnings("unchecked")
+                            List<Map<String, Object>> items = Optional.ofNullable(
+                                            (List<Map<String, Object>>) responseBody.get("value"))
+                                    .orElse(List.of());
+
+                            log.debug("Message trace response received {} entries", items.size());
+
+                            metricsRecorder.recordSearchResponseSize(response);
+                            metricsRecorder.recordSearchSuccess();
+
+                            // Graph API pagination: @odata.nextLink in response body
+                            String nextPageUri = (String) responseBody.get("@odata.nextLink");
+                            if (nextPageUri != null) {
+                                nextPageUri = URLDecoder.decode(nextPageUri, StandardCharsets.UTF_8);
+                                log.debug("Next page URI found: {}", nextPageUri);
+                            }
+
+                            return new AuditLogsResponse(items, nextPageUri);
+                        },
+                        authConfig::renewGraphCredentials,
+                        metricsRecorder::recordSearchFailure
+                );
+            } catch (Exception e) {
+                metricsRecorder.recordError(e);
+                metricsRecorder.recordSearchFailure();
+                log.error(NOISY, "Error while fetching message traces from URL: {}", url, e);
+                throw new SaaSCrawlerException("Failed to fetch message traces", e, true);
+            }
+        });
+    }
+
+    private String buildMessageTraceUrl(Instant startTime, Instant endTime) {
+        Instant effectiveStartTime = startTime;
+        if (Duration.between(startTime, endTime).compareTo(MESSAGE_TRACE_MAX_QUERY_WINDOW) > 0) {
+            log.warn("Message Trace query window exceeds 10-day limit, clamping startTime");
+            effectiveStartTime = endTime.minus(MESSAGE_TRACE_MAX_QUERY_WINDOW);
+        }
+
+        String formattedStartTime = ISO_FORMATTER.format(effectiveStartTime);
+        String formattedEndTime = ISO_FORMATTER.format(endTime);
+
+        // Message Trace uses 'le' (less-than-or-equal) for end time
+        String filterExpression = String.format("%s ge %s and %s le %s",
+                DATE_FIELD, formattedStartTime, DATE_FIELD, formattedEndTime);
+
+        return UriComponentsBuilder.fromHttpUrl(GRAPH_API_BASE_URL + MESSAGE_TRACE_ENDPOINT)
+                .queryParam("$filter", filterExpression)
+                .queryParam("$top", MESSAGE_TRACE_PAGE_SIZE)
+                .queryParam("$orderby", DATE_FIELD + " asc")
+                .build(false)
+                .toString();
+    }
 
     /**
      * Retrieves the audit log content from a specific content URI.

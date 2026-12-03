@@ -43,6 +43,7 @@ import java.util.concurrent.TimeoutException;
 
 import static org.opensearch.dataprepper.logging.DataPrepperMarkers.NOISY;
 import static org.opensearch.dataprepper.plugins.source.source_crawler.utils.MetricsHelper.REQUEST_ERRORS;
+import static org.opensearch.dataprepper.plugins.source.microsoft_office365.utils.Constants.MESSAGE_TRACE;
 
 /**
  * Implementation of CrawlerClient for Office 365 audit logs.
@@ -116,42 +117,11 @@ public class Office365CrawlerClient implements CrawlerClient<DimensionalTimeSlic
         final String logType = state.getDimensionType();
 
         try {
-            String nextPageUri = null;
-
-            do {
-                List<Record<Event>> records = new ArrayList<>();
-                AuditLogsResponse response =
-                        service.searchAuditLogs(logType, startTime, endTime, nextPageUri);
-
-                if (response.getItems() != null && !response.getItems().isEmpty()) {
-                    for (Map<String, Object> metadata : response.getItems()) {
-                        String logId = (String) metadata.get(CONTENT_ID);
-                        try {
-                            Record<Event> record = processAuditLog(metadata);
-                            if (record != null) {
-                                records.add(record);
-                            }
-                        } catch (SaaSCrawlerException e) {
-                            boolean isRetryable = e.isRetryable();
-                            log.error(NOISY, "{} error processing audit log: {}",
-                                    isRetryable ? "Retryable" : "Non-retryable", logId, e);
-                            throw new SaaSCrawlerException("Error processing audit log: " + logId, e, isRetryable);
-                        }
-                    }
-                }
-
-                // Write Records to the buffer after processing a page of data
-                bufferWriteLatencyTimer.record(() -> {
-                    try {
-                        writeRecordsWithRetry(records, buffer, acknowledgementSet);
-                    } catch (Exception e) {
-                        bufferWriteFailuresCounter.increment();
-                        throw e;
-                    }
-                });
-
-                nextPageUri = response.getNextPageUri();
-            } while (nextPageUri != null);
+            if (MESSAGE_TRACE.equals(logType)) {
+                executeMessageTracePartition(startTime, endTime, buffer, acknowledgementSet);
+            } else {
+                executeAuditLogPartition(logType, startTime, endTime, buffer, acknowledgementSet);
+            }
 
             if (configuration.isAcknowledgments()) {
                 acknowledgementSet.complete();
@@ -173,6 +143,92 @@ public class Office365CrawlerClient implements CrawlerClient<DimensionalTimeSlic
             nonRetryableErrorsCounter.increment();
             throw new SaaSCrawlerException("Failed to process partition", e, false);
         }
+    }
+
+    /**
+     * Processes audit log partitions using the Management API flow:
+     * search → get content URIs → fetch each blob → parse → write to buffer.
+     */
+    private void executeAuditLogPartition(final String logType,
+                                          final Instant startTime,
+                                          final Instant endTime,
+                                          final Buffer<Record<Event>> buffer,
+                                          final AcknowledgementSet acknowledgementSet) {
+        String nextPageUri = null;
+
+        do {
+            List<Record<Event>> records = new ArrayList<>();
+            AuditLogsResponse response =
+                    service.searchAuditLogs(logType, startTime, endTime, nextPageUri);
+
+            if (response.getItems() != null && !response.getItems().isEmpty()) {
+                for (Map<String, Object> metadata : response.getItems()) {
+                    String logId = (String) metadata.get(CONTENT_ID);
+                    try {
+                        Record<Event> record = processAuditLog(metadata);
+                        if (record != null) {
+                            records.add(record);
+                        }
+                    } catch (SaaSCrawlerException e) {
+                        boolean isRetryable = e.isRetryable();
+                        log.error(NOISY, "{} error processing audit log: {}",
+                                isRetryable ? "Retryable" : "Non-retryable", logId, e);
+                        throw new SaaSCrawlerException("Error processing audit log: " + logId, e, isRetryable);
+                    }
+                }
+            }
+
+            bufferWriteLatencyTimer.record(() -> {
+                try {
+                    writeRecordsWithRetry(records, buffer, acknowledgementSet);
+                } catch (Exception e) {
+                    bufferWriteFailuresCounter.increment();
+                    throw e;
+                }
+            });
+
+            nextPageUri = response.getNextPageUri();
+        } while (nextPageUri != null);
+    }
+
+    /**
+     * Processes Message Trace partitions using the Graph API flow:
+     * search → data comes directly in response (no content URI) → write to buffer.
+     * Message Trace records have no "Workload" field.
+     */
+    private void executeMessageTracePartition(final Instant startTime,
+                                               final Instant endTime,
+                                               final Buffer<Record<Event>> buffer,
+                                               final AcknowledgementSet acknowledgementSet) {
+        String nextPageUri = null;
+
+        do {
+            List<Record<Event>> records = new ArrayList<>();
+            AuditLogsResponse response =
+                    service.searchAuditLogs(MESSAGE_TRACE, startTime, endTime, nextPageUri);
+
+            if (response.getItems() != null && !response.getItems().isEmpty()) {
+                for (Map<String, Object> item : response.getItems()) {
+                    Event event = JacksonEvent.builder()
+                            .withEventType(EventType.LOG.toString())
+                            .withData(item)
+                            .build();
+                    event.getMetadata().setAttribute("contentType", MESSAGE_TRACE);
+                    records.add(new Record<>(event));
+                }
+            }
+
+            bufferWriteLatencyTimer.record(() -> {
+                try {
+                    writeRecordsWithRetry(records, buffer, acknowledgementSet);
+                } catch (Exception e) {
+                    bufferWriteFailuresCounter.increment();
+                    throw e;
+                }
+            });
+
+            nextPageUri = response.getNextPageUri();
+        } while (nextPageUri != null);
     }
 
     private Record<Event> processAuditLog(Map<String, Object> metadata) throws SaaSCrawlerException {

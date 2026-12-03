@@ -53,10 +53,11 @@ public class Office365SourceConfig implements CrawlerSourceConfig {
      * Time range for lookback data collection using ISO 8601 duration format.
      * Specifies how far back in time to collect data from the current time.
      * Default: null (no lookback, only incremental data)
-     * Maximum: P7D (7 days due to Office 365 API limitation)
+     * Maximum: P10D (10 days — Message Trace supports up to 10-day query windows;
+     *          audit log subscriptions support up to 7 days)
      */
     @JsonProperty("range")
-    @DurationMax(days = 7, message = "Range cannot exceed 7 days due to Office 365 API limitation")
+    @DurationMax(days = 10, message = "Range cannot exceed 10 days")
     private Duration range;
 
     /**

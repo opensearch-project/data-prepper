@@ -42,6 +42,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.never;
 
 @ExtendWith(MockitoExtension.class)
 class Office365ServiceTest {
@@ -313,6 +314,68 @@ class Office365ServiceTest {
         Duration actualLookback = Duration.between(capturedStartTime, now);
         assertEquals(96, actualLookback.toHours(),
                 "Adjusted start time should be exactly 96 hours ago");
+    }
+
+    @Test
+    void testSearchMessageTraceRoutesToGraphApi() {
+        Instant startTime = Instant.now().minus(Duration.ofHours(1));
+        Instant endTime = Instant.now();
+
+        List<Map<String, Object>> items = new ArrayList<>();
+        items.add(Map.of("messageTraceId", "mt-1", "senderAddress", "a@test.com"));
+        AuditLogsResponse expectedResponse = new AuditLogsResponse(items, null);
+
+        when(office365RestClient.searchMessageTraces(
+                any(Instant.class),
+                eq(endTime),
+                isNull()
+        )).thenReturn(expectedResponse);
+
+        AuditLogsResponse response = office365Service.searchAuditLogs(
+                "MessageTrace", startTime, endTime, null);
+
+        assertNotNull(response);
+        assertEquals(1, response.getItems().size());
+        // Should call searchMessageTraces, NOT searchAuditLogs on the rest client
+        verify(office365RestClient).searchMessageTraces(any(Instant.class), eq(endTime), isNull());
+        verify(office365RestClient, never()).searchAuditLogs(anyString(), any(), any(), any());
+    }
+
+    @Test
+    void testSearchMessageTraceWithPagination() {
+        Instant startTime = Instant.now().minus(Duration.ofHours(1));
+        Instant endTime = Instant.now();
+        String nextPageUri = "https://graph.microsoft.com/v1.0/next";
+
+        AuditLogsResponse expectedResponse = new AuditLogsResponse(
+                List.of(Map.of("messageTraceId", "mt-2")), null);
+
+        when(office365RestClient.searchMessageTraces(
+                any(Instant.class), eq(endTime), eq(nextPageUri)
+        )).thenReturn(expectedResponse);
+
+        AuditLogsResponse response = office365Service.searchAuditLogs(
+                "MessageTrace", startTime, endTime, nextPageUri);
+
+        assertNotNull(response);
+        verify(office365RestClient).searchMessageTraces(any(Instant.class), eq(endTime), eq(nextPageUri));
+    }
+
+    @Test
+    void testSearchMessageTraceError() {
+        Instant startTime = Instant.now().minus(Duration.ofHours(1));
+        Instant endTime = Instant.now();
+
+        when(office365RestClient.searchMessageTraces(any(), any(), any()))
+                .thenThrow(new RuntimeException("Graph API Error"));
+
+        SaaSCrawlerException exception = assertThrows(
+                SaaSCrawlerException.class,
+                () -> office365Service.searchAuditLogs("MessageTrace", startTime, endTime, null)
+        );
+
+        assertTrue(exception.getMessage().contains("Failed to fetch message traces"));
+        assertTrue(exception.isRetryable());
     }
 
     private Map<String, Object> createTestItem(String contentId, Instant contentCreated) {

@@ -35,8 +35,10 @@ import static org.hamcrest.Matchers.instanceOf;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -257,6 +259,52 @@ class Office365AuthenticationProviderTest {
             
             // Verify credentials were not initialized due to interruption
             assertFalse(authProvider.isCredentialsInitialized());
+        }
+        @Test
+        void testGetGraphAccessToken() {
+            mockSuccessfulTokenResponse();
+
+            String token = authProvider.getGraphAccessToken();
+
+            assertEquals("testAccessToken", token);
+            // Verify the token request used graph.microsoft.com scope
+            verify(restTemplate).postForEntity(
+                    anyString(),
+                    argThat(entity -> entity.toString().contains("graph.microsoft.com")),
+                    eq(Map.class));
+        }
+
+        @Test
+        void testGraphTokenIsSeparateFromManagementToken() throws NoSuchFieldException, IllegalAccessException {
+            mockSuccessfulTokenResponse();
+
+            // Get management token
+            authProvider.initCredentials();
+            String mgmtToken = authProvider.getAccessToken();
+
+            // Get graph token
+            String graphToken = authProvider.getGraphAccessToken();
+
+            assertNotNull(mgmtToken);
+            assertNotNull(graphToken);
+            // Both calls should have been made (at least 2 token requests)
+            verify(restTemplate, atLeast(2)).postForEntity(anyString(), any(HttpEntity.class), eq(Map.class));
+        }
+
+        @Test
+        void testRenewGraphCredentialsSkipsIfNotExpired() throws NoSuchFieldException, IllegalAccessException {
+            mockSuccessfulTokenResponse();
+
+            // First call fetches token
+            authProvider.renewGraphCredentials();
+            // Second call should skip (token not expired)
+            authProvider.renewGraphCredentials();
+
+            // Should only have made 1 token request for graph
+            verify(restTemplate, atMost(1)).postForEntity(
+                    anyString(),
+                    argThat(entity -> entity.toString().contains("graph.microsoft.com")),
+                    eq(Map.class));
         }
     }
 
