@@ -18,7 +18,6 @@ import org.opensearch.dataprepper.plugins.source.microsoft_office365.auth.Authen
 import org.opensearch.dataprepper.plugins.source.source_crawler.base.CrawlerSourceConfig;
 
 import java.time.Duration;
-import java.time.Instant;
 
 /**
  * Configuration class for Office 365 source plugin.
@@ -54,23 +53,23 @@ public class Office365SourceConfig implements CrawlerSourceConfig {
      * Time range for lookback data collection using ISO 8601 duration format.
      * Specifies how far back in time to collect data from the current time.
      * Default: null (no lookback, only incremental data)
-     * Maximum: P7D (7 days due to Office 365 API limitation)
+     * Maximum: P10D (10 days — Message Trace supports up to 10-day query windows;
+     *          audit log subscriptions support up to 7 days)
      */
     @JsonProperty("range")
-    @DurationMax(days = 7, message = "Range cannot exceed 7 days due to Office 365 API limitation")
+    @DurationMax(days = 10, message = "Range cannot exceed 10 days")
     private Duration range;
 
     /**
-     * Gets the look back duration as an Instant representing the start time for historical data collection.
-     * This method supports minute-level granularity for historical pulls.
+     * Gets the look back range as hours for compatibility with existing crawler framework.
      *
-     * @return the Instant representing how far back to look, or current time if no range is specified
+     * @return the number of hours to look back, or 0 if no range is specified
      */
-    public Instant getLookBackDuration(Instant lastPollTime) {
-        if (range == null || range.isZero() || range.isNegative()) {
-            return lastPollTime;
+    public int getLookBackHours() {
+        if (range == null || range.toHours() <= 0) {
+            return 0;
         }
-        return lastPollTime.minus(range);
+        return (int) range.toHours();
     }
 
     @Override

@@ -7,7 +7,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.dataprepper.plugins.source.microsoft_office365.Office365SourceConfig;
-import org.opensearch.dataprepper.plugins.source.source_crawler.metrics.VendorAPIMetricsRecorder;
 import org.opensearch.dataprepper.model.plugin.PluginConfigVariable;
 import org.opensearch.dataprepper.test.helper.ReflectivelySetField;
 import org.springframework.http.HttpEntity;
@@ -24,7 +23,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Supplier;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -37,8 +35,10 @@ import static org.hamcrest.Matchers.instanceOf;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.atMost;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -63,14 +63,11 @@ class Office365AuthenticationProviderTest {
     @Mock
     private PluginConfigVariable clientSecretVariable;
 
-    @Mock
-    private VendorAPIMetricsRecorder metricsRecorder;
-
     private Office365AuthenticationProvider authProvider;
 
     @BeforeEach
     void setUp() throws NoSuchFieldException, IllegalAccessException {
-        authProvider = new Office365AuthenticationProvider(config, metricsRecorder);
+        authProvider = new Office365AuthenticationProvider(config);
         ReflectivelySetField.setField(Office365AuthenticationProvider.class, authProvider, "restTemplate", restTemplate);
     }
 
@@ -86,12 +83,6 @@ class Office365AuthenticationProviderTest {
             when(clientIdVariable.getValue()).thenReturn("testClientId");
             when(clientSecretVariable.getValue()).thenReturn("testClientSecret");
             when(config.getTenantId()).thenReturn("testTenantId");
-            
-            // Mock the metrics recorder to execute the supplier properly for authentication tests
-            when(metricsRecorder.recordAuthLatency(any(Supplier.class))).thenAnswer(invocation -> {
-                Supplier<Object> supplier = invocation.getArgument(0);
-                return supplier.get();
-            });
         }
 
         @Test
@@ -191,52 +182,6 @@ class Office365AuthenticationProviderTest {
         }
 
         @Test
-        void testRenewCredentialsRecordsMetricsOnSuccess() {
-            mockSuccessfulTokenResponse();
-
-            authProvider.renewCredentials();
-
-            // Verify metrics are recorded for successful authentication
-            verify(metricsRecorder, times(1)).recordAuthLatency(any(Supplier.class));
-            verify(metricsRecorder, times(1)).recordAuthSuccess();
-            verify(metricsRecorder, times(0)).recordAuthFailure();
-            verify(metricsRecorder, times(0)).recordError(any());
-        }
-
-        @Test
-        void testRenewCredentialsRecordsMetricsOnFailure() {
-            when(restTemplate.postForEntity(anyString(), any(HttpEntity.class), eq(Map.class)))
-                    .thenThrow(new HttpClientErrorException(HttpStatus.UNAUTHORIZED));
-
-            assertThrows(RuntimeException.class, () -> authProvider.renewCredentials());
-
-            // Verify metrics are recorded for failed authentication
-            verify(metricsRecorder, times(1)).recordAuthLatency(any(Supplier.class));
-            verify(metricsRecorder, times(1)).recordAuthFailure();
-            verify(metricsRecorder, times(1)).recordError(any(HttpClientErrorException.class));
-            verify(metricsRecorder, times(0)).recordAuthSuccess();
-        }
-
-        @Test
-        void testRenewCredentialsRecordsMetricsOnInvalidResponse() {
-            // Mock response without access_token
-            Map<String, Object> tokenResponse = new HashMap<>();
-            tokenResponse.put("expires_in", 3600);
-            ResponseEntity<Map> responseEntity = new ResponseEntity<>(tokenResponse, HttpStatus.OK);
-
-            when(restTemplate.postForEntity(anyString(), any(HttpEntity.class), eq(Map.class)))
-                    .thenReturn(responseEntity);
-
-            assertThrows(IllegalStateException.class, () -> authProvider.renewCredentials());
-
-            // Verify metrics are recorded for invalid response
-            verify(metricsRecorder, times(1)).recordAuthLatency(any(Supplier.class));
-            verify(metricsRecorder, times(1)).recordAuthFailure();
-            verify(metricsRecorder, times(1)).recordError(any(IllegalStateException.class));
-            verify(metricsRecorder, times(0)).recordAuthSuccess();
-        }
-
-        @Test
         void testRenewCredentialsWithPermanentFailure() {
             when(restTemplate.postForEntity(anyString(), any(HttpEntity.class), eq(Map.class)))
                     .thenThrow(new HttpClientErrorException(HttpStatus.UNAUTHORIZED));
@@ -314,6 +259,52 @@ class Office365AuthenticationProviderTest {
             
             // Verify credentials were not initialized due to interruption
             assertFalse(authProvider.isCredentialsInitialized());
+        }
+        @Test
+        void testGetGraphAccessToken() {
+            mockSuccessfulTokenResponse();
+
+            String token = authProvider.getGraphAccessToken();
+
+            assertEquals("testAccessToken", token);
+            // Verify the token request used graph.microsoft.com scope
+            verify(restTemplate).postForEntity(
+                    anyString(),
+                    argThat(entity -> entity.toString().contains("graph.microsoft.com")),
+                    eq(Map.class));
+        }
+
+        @Test
+        void testGraphTokenIsSeparateFromManagementToken() throws NoSuchFieldException, IllegalAccessException {
+            mockSuccessfulTokenResponse();
+
+            // Get management token
+            authProvider.initCredentials();
+            String mgmtToken = authProvider.getAccessToken();
+
+            // Get graph token
+            String graphToken = authProvider.getGraphAccessToken();
+
+            assertNotNull(mgmtToken);
+            assertNotNull(graphToken);
+            // Both calls should have been made (at least 2 token requests)
+            verify(restTemplate, atLeast(2)).postForEntity(anyString(), any(HttpEntity.class), eq(Map.class));
+        }
+
+        @Test
+        void testRenewGraphCredentialsSkipsIfNotExpired() throws NoSuchFieldException, IllegalAccessException {
+            mockSuccessfulTokenResponse();
+
+            // First call fetches token
+            authProvider.renewGraphCredentials();
+            // Second call should skip (token not expired)
+            authProvider.renewGraphCredentials();
+
+            // Should only have made 1 token request for graph
+            verify(restTemplate, atMost(1)).postForEntity(
+                    anyString(),
+                    argThat(entity -> entity.toString().contains("graph.microsoft.com")),
+                    eq(Map.class));
         }
     }
 

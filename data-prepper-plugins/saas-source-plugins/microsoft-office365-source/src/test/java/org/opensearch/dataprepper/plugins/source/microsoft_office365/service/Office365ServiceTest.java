@@ -40,9 +40,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.never;
 
 @ExtendWith(MockitoExtension.class)
 class Office365ServiceTest {
@@ -59,8 +59,6 @@ class Office365ServiceTest {
     @BeforeEach
     void setUp() {
         office365Service = new Office365Service(sourceConfig, office365RestClient, pluginMetrics);
-        lenient().when(sourceConfig.getLookBackDuration(any(Instant.class))).thenReturn(Instant.now().minus(Duration.ofDays(365)));
-        lenient().doCallRealMethod().when(sourceConfig).getAdjustedStartTime(any(Instant.class), any(Instant.class), any(Instant.class));
     }
 
     @Test
@@ -187,7 +185,7 @@ class Office365ServiceTest {
         Instant endTime = Instant.now();
         String logType = "Exchange";
 
-        lenient().when(office365RestClient.searchAuditLogs(
+        when(office365RestClient.searchAuditLogs(
                 any(), any(), any(), any()
         )).thenThrow(new RuntimeException("API Error"));
 
@@ -290,9 +288,9 @@ class Office365ServiceTest {
         Instant endTime = startTime.plus(Duration.ofHours(1));
 
         String logType = "Exchange";
-        long lookBackMinutes = 96 * 60; // Configure 4 days range limit
-        Instant lookBackDuration = now.minus(Duration.ofMinutes(lookBackMinutes));
-        when(sourceConfig.getLookBackDuration(any(Instant.class))).thenReturn(lookBackDuration);
+        int lookBackHours = 96; // Configure 4 days range limit
+
+        when(sourceConfig.getLookBackHours()).thenReturn(lookBackHours);
         when(office365RestClient.searchAuditLogs(
                 any(String.class),
                 any(Instant.class),
@@ -319,41 +317,65 @@ class Office365ServiceTest {
     }
 
     @Test
-    void testSearchAuditLogs_WithSubHourRange_AdjustsStartTime() {
-        Clock fixedClock = Clock.fixed(Instant.parse("2025-11-09T21:30:00.00Z"), ZoneOffset.UTC);
-        Instant now = Instant.now(fixedClock);
+    void testSearchMessageTraceRoutesToGraphApi() {
+        Instant startTime = Instant.now().minus(Duration.ofHours(1));
+        Instant endTime = Instant.now();
 
-        Instant startTime = now.minus(Duration.ofMinutes(45));
-        Instant endTime = startTime.plus(Duration.ofMinutes(15));
+        List<Map<String, Object>> items = new ArrayList<>();
+        items.add(Map.of("messageTraceId", "mt-1", "senderAddress", "a@test.com"));
+        AuditLogsResponse expectedResponse = new AuditLogsResponse(items, null);
 
-        String logType = "Exchange";
-        long lookBackMinutes = 30L;
-        Instant lookBackDuration = now.minus(Duration.ofMinutes(lookBackMinutes));
-
-        when(sourceConfig.getLookBackDuration(any(Instant.class))).thenReturn(lookBackDuration);
-        when(office365RestClient.searchAuditLogs(
-                any(String.class),
+        when(office365RestClient.searchMessageTraces(
                 any(Instant.class),
-                any(Instant.class),
-                any()
-        )).thenReturn(new AuditLogsResponse(new ArrayList<>(), null));
-
-        office365Service.searchAuditLogs(logType, startTime, endTime, null);
-
-        // Capture the actual start time that was passed to the REST client
-        ArgumentCaptor<Instant> startTimeCaptor = ArgumentCaptor.forClass(Instant.class);
-        verify(office365RestClient).searchAuditLogs(
-                eq(logType),
-                startTimeCaptor.capture(),
                 eq(endTime),
                 isNull()
+        )).thenReturn(expectedResponse);
+
+        AuditLogsResponse response = office365Service.searchAuditLogs(
+                "MessageTrace", startTime, endTime, null);
+
+        assertNotNull(response);
+        assertEquals(1, response.getItems().size());
+        // Should call searchMessageTraces, NOT searchAuditLogs on the rest client
+        verify(office365RestClient).searchMessageTraces(any(Instant.class), eq(endTime), isNull());
+        verify(office365RestClient, never()).searchAuditLogs(anyString(), any(), any(), any());
+    }
+
+    @Test
+    void testSearchMessageTraceWithPagination() {
+        Instant startTime = Instant.now().minus(Duration.ofHours(1));
+        Instant endTime = Instant.now();
+        String nextPageUri = "https://graph.microsoft.com/v1.0/next";
+
+        AuditLogsResponse expectedResponse = new AuditLogsResponse(
+                List.of(Map.of("messageTraceId", "mt-2")), null);
+
+        when(office365RestClient.searchMessageTraces(
+                any(Instant.class), eq(endTime), eq(nextPageUri)
+        )).thenReturn(expectedResponse);
+
+        AuditLogsResponse response = office365Service.searchAuditLogs(
+                "MessageTrace", startTime, endTime, nextPageUri);
+
+        assertNotNull(response);
+        verify(office365RestClient).searchMessageTraces(any(Instant.class), eq(endTime), eq(nextPageUri));
+    }
+
+    @Test
+    void testSearchMessageTraceError() {
+        Instant startTime = Instant.now().minus(Duration.ofHours(1));
+        Instant endTime = Instant.now();
+
+        when(office365RestClient.searchMessageTraces(any(), any(), any()))
+                .thenThrow(new RuntimeException("Graph API Error"));
+
+        SaaSCrawlerException exception = assertThrows(
+                SaaSCrawlerException.class,
+                () -> office365Service.searchAuditLogs("MessageTrace", startTime, endTime, null)
         );
 
-        // Verify that the service adjusted the start time correctly:
-        Instant capturedStartTime = startTimeCaptor.getValue();
-        Duration actualLookback = Duration.between(capturedStartTime, now);
-        assertEquals(45, actualLookback.toMinutes(),
-                "Adjusted start time should be exactly 30 minutes ago");
+        assertTrue(exception.getMessage().contains("Failed to fetch message traces"));
+        assertTrue(exception.isRetryable());
     }
 
     private Map<String, Object> createTestItem(String contentId, Instant contentCreated) {
