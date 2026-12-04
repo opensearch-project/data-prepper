@@ -9,6 +9,7 @@ import io.micrometer.core.instrument.Counter;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSet;
 import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManager;
+import org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStatus;
 import org.opensearch.dataprepper.model.source.coordinator.enhanced.EnhancedSourceCoordinator;
 import org.opensearch.dataprepper.model.source.coordinator.enhanced.EnhancedSourcePartition;
 import org.opensearch.dataprepper.plugins.source.dynamodb.DynamoDBSourceConfig;
@@ -21,6 +22,7 @@ import org.opensearch.dataprepper.plugins.source.dynamodb.utils.TableUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -193,7 +195,7 @@ public class DataFileScheduler implements Runnable {
                 exportFileSuccessCounter.increment();
                 // Update global state
                 updateState(dataFilePartition.getExportArn(), dataFilePartition.getProgressState().get().getLoaded());
-                // After global state is updated, mask the partition as completed.
+                // After global state is updated, mark the partition as completed.
                 coordinator.completePartition(dataFilePartition);
 
             } else {
@@ -242,14 +244,44 @@ public class DataFileScheduler implements Runnable {
                 coordinator.saveProgressStateForPartition(globalState, null);
                 // if all load are completed.
                 if (streamArn != null && loadStatus.getLoadedFiles() >= loadStatus.getTotalFiles()) {
-                    LOG.info("All Exports are done, streaming can continue...");
-                    coordinator.createPartition(new GlobalState(streamArn, Optional.empty()));
+                    if (hasOutstandingDataFilePartitions()) {
+                        LOG.warn("Counter indicates all exports are done (loaded {} >= total {}), " +
+                                "but there are still outstanding data file partitions. " +
+                                "Deferring stream gate until all partitions are completed.",
+                                loadStatus.getLoadedFiles(), loadStatus.getTotalFiles());
+                    } else {
+                        LOG.info("All Exports are done, streaming can continue");
+                        coordinator.createPartition(new GlobalState(streamArn, Optional.empty()));
+                    }
                 }
                 break;
             } catch (Exception e) {
                 LOG.error("Failed to update the global status, looks like the status was out of date, will retry..");
             }
         }
+    }
+
+    /**
+     * Checks whether any data file partitions are still outstanding (ASSIGNED or UNASSIGNED).
+     * This is a safety check to prevent the export-complete gate from opening prematurely
+     * when the loaded files counter has been over-incremented due to retried file completions.
+     *
+     * @return true if there are data file partitions that have not yet been completed.
+     */
+    private boolean hasOutstandingDataFilePartitions() {
+        final List<EnhancedSourcePartition> assignedPartitions = coordinator.queryPartitionsByStatus(
+                DataFilePartition.PARTITION_TYPE, SourcePartitionStatus.ASSIGNED);
+        if (!assignedPartitions.isEmpty()) {
+            LOG.info("Found {} outstanding ASSIGNED data file partitions", assignedPartitions.size());
+            return true;
+        }
+        final List<EnhancedSourcePartition> unassignedPartitions = coordinator.queryPartitionsByStatus(
+                DataFilePartition.PARTITION_TYPE, SourcePartitionStatus.UNASSIGNED);
+        if (!unassignedPartitions.isEmpty()) {
+            LOG.info("Found {} outstanding UNASSIGNED data file partitions", unassignedPartitions.size());
+            return true;
+        }
+        return false;
     }
 
 }

@@ -17,6 +17,7 @@ import org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStatus
 import org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStoreItem;
 import org.opensearch.dataprepper.model.source.coordinator.enhanced.EnhancedSourceCoordinator;
 import org.opensearch.dataprepper.model.source.coordinator.enhanced.EnhancedSourcePartition;
+import org.opensearch.dataprepper.model.source.coordinator.exceptions.PartitionUpdateException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -47,6 +48,11 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
      * Default identifier For global state
      */
     private static final String DEFAULT_GLOBAL_STATE_PARTITION_TYPE = "GLOBAL";
+
+    /**
+     * Maximum retries for completing a partition when version conflicts occur
+     */
+    private static final int COMPLETE_PARTITION_MAX_RETRIES = 3;
 
     /**
      * A backend coordination store
@@ -109,6 +115,10 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
         coordinationStore.initializeStore();
     }
 
+    private String getSourcePartitionKey(final String partitionType) {
+        return this.sourceIdentifier + "|" + partitionType;
+    }
+
     @Override
     public <T> boolean createPartition(EnhancedSourcePartition<T> partition) {
         String partitionType = partition.getPartitionType() == null ? DEFAULT_GLOBAL_STATE_PARTITION_TYPE : partition.getPartitionType();
@@ -116,7 +126,7 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
         SourcePartitionStatus status = partition.getPartitionType() == null ? null : SourcePartitionStatus.UNASSIGNED;
 
         boolean partitionCreated = coordinationStore.tryCreatePartitionItem(
-                this.sourceIdentifier + "|" + partitionType,
+                getSourcePartitionKey(partitionType),
                 partition.getPartitionKey(),
                 status,
                 0L,
@@ -138,7 +148,7 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
         Objects.requireNonNull(partitionType);
         LOG.debug("Try to acquire an available {} partition", partitionType);
         final long startNanos = System.nanoTime();
-        Optional<SourcePartitionStoreItem> sourceItem = coordinationStore.tryAcquireAvailablePartition(this.sourceIdentifier + "|" + partitionType, hostName, leaseTimeout);
+        Optional<SourcePartitionStoreItem> sourceItem = coordinationStore.tryAcquireAvailablePartition(getSourcePartitionKey(partitionType), hostName, leaseTimeout);
         pluginMetrics.timerWithTags(ACQUIRE_PARTITION_LATENCY, "partitionType", partitionType, "result", sourceItem.isEmpty() ? "none" : "acquired")
                 .record(System.nanoTime() - startNanos, TimeUnit.NANOSECONDS);
         if (sourceItem.isEmpty()) {
@@ -155,7 +165,7 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
         LOG.debug("Try to query a list of completed {} partitions", partitionType);
         long startTime = System.currentTimeMillis();
         List<SourcePartitionStoreItem> sourcePartitionStoreItems = coordinationStore.querySourcePartitionItemsByStatus(
-                this.sourceIdentifier + "|" + partitionType,
+                getSourcePartitionKey(partitionType),
                 SourcePartitionStatus.COMPLETED,
                 fromCompletionTime.toString());
 
@@ -173,7 +183,7 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
         LOG.debug("Try to query all {} partitions", partitionType);
         long startTime = System.currentTimeMillis();
         final List<SourcePartitionStoreItem> sourcePartitionStoreItems = coordinationStore.queryAllSourcePartitionItems(
-                this.sourceIdentifier + "|" + partitionType);
+                getSourcePartitionKey(partitionType));
 
         final List<EnhancedSourcePartition> sourcePartitions = sourcePartitionStoreItems.stream()
                 .map(partitionFactory)
@@ -181,6 +191,25 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
 
         long endTime = System.currentTimeMillis();
         LOG.info("Query of partitions took {} milliseconds with {} items found", endTime - startTime, sourcePartitions.size());
+        return sourcePartitions;
+    }
+
+    @Override
+    public List<EnhancedSourcePartition> queryPartitionsByStatus(final String partitionType, final SourcePartitionStatus status) {
+        Objects.requireNonNull(partitionType);
+        Objects.requireNonNull(status);
+        LOG.debug("Try to query {} partitions with status {}", partitionType, status);
+        final long startTime = System.currentTimeMillis();
+        final List<SourcePartitionStoreItem> sourcePartitionStoreItems = coordinationStore.querySourcePartitionItemsByStatus(
+                getSourcePartitionKey(partitionType), status, null);
+
+        final List<EnhancedSourcePartition> sourcePartitions = sourcePartitionStoreItems.stream()
+                .map(partitionFactory)
+                .collect(Collectors.toList());
+
+        final long endTime = System.currentTimeMillis();
+        LOG.info("Query of {} partitions with status {} took {} milliseconds with {} items found",
+                partitionType, status, endTime - startTime, sourcePartitions.size());
         return sourcePartitions;
     }
 
@@ -258,24 +287,45 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
     public <T> void completePartition(EnhancedSourcePartition<T> partition) {
         Objects.requireNonNull(partition.getPartitionType());
 
-        LOG.debug("Try to complete partition {} (Type {})", partition.getPartitionKey(), partition.getPartitionType());
+        for (int attempt = 1; attempt <= COMPLETE_PARTITION_MAX_RETRIES; attempt++) {
+            try {
+                if (attempt > 1) {
+                    // Re-read the partition to get the current version before retrying
+                    final Optional<SourcePartitionStoreItem> refreshedItem = coordinationStore.getSourcePartitionItem(
+                            getSourcePartitionKey(partition.getPartitionType()), partition.getPartitionKey());
+                    if (refreshedItem.isEmpty()) {
+                        LOG.warn("Partition {} no longer exists during completePartition retry, skipping completion",
+                                partition.getPartitionKey());
+                        return;
+                    }
+                    partition = partitionFactory.apply(refreshedItem.get());
+                }
 
-        if (partition.getSourcePartitionStoreItem() == null) {
-            LOG.error("Unable to complete, the item is not found.");
-            return;
+                LOG.debug("Try to complete partition {} (Type {})", partition.getPartitionKey(), partition.getPartitionType());
+
+                if (partition.getSourcePartitionStoreItem() == null) {
+                    LOG.error("Unable to complete, the item is not found.");
+                    return;
+                }
+
+                final SourcePartitionStoreItem updateItem = partition.getSourcePartitionStoreItem();
+                updateItem.setPartitionOwner(null);
+                updateItem.setReOpenAt(null);
+                updateItem.setPartitionOwnershipTimeout(null);
+                updateItem.setSourcePartitionStatus(SourcePartitionStatus.COMPLETED);
+                updateItem.setPartitionProgressState(partition.convertPartitionProgressStatetoString(partition.getProgressState()));
+
+                coordinationStore.tryUpdateSourcePartitionItem(updateItem);
+                partitionsCompletedCounter.increment();
+                return;
+            } catch (final PartitionUpdateException e) {
+                LOG.warn("Version conflict while completing partition {} (attempt {}/{})",
+                        partition.getPartitionKey(), attempt, COMPLETE_PARTITION_MAX_RETRIES);
+                if (attempt == COMPLETE_PARTITION_MAX_RETRIES) {
+                    throw e;
+                }
+            }
         }
-
-        SourcePartitionStoreItem updateItem = partition.getSourcePartitionStoreItem();
-        updateItem.setPartitionOwner(null);
-        updateItem.setReOpenAt(null);
-        updateItem.setPartitionOwnershipTimeout(null);
-        updateItem.setSourcePartitionStatus(SourcePartitionStatus.COMPLETED);
-
-        updateItem.setPartitionProgressState(partition.convertPartitionProgressStatetoString(partition.getProgressState()));
-
-        // Throws UpdateException if update failed.
-        coordinationStore.tryUpdateSourcePartitionItem(updateItem);
-        partitionsCompletedCounter.increment();
     }
 
     @Override
@@ -313,7 +363,7 @@ public class EnhancedLeaseBasedSourceCoordinator implements EnhancedSourceCoordi
     @Override
     public Optional<EnhancedSourcePartition> getPartition(final String partitionKey) {
         // Default to Global State only.
-        final Optional<SourcePartitionStoreItem> sourceItem = coordinationStore.getSourcePartitionItem(this.sourceIdentifier + "|" + DEFAULT_GLOBAL_STATE_PARTITION_TYPE, partitionKey);
+        final Optional<SourcePartitionStoreItem> sourceItem = coordinationStore.getSourcePartitionItem(getSourcePartitionKey(DEFAULT_GLOBAL_STATE_PARTITION_TYPE), partitionKey);
         if (!sourceItem.isPresent()) {
             LOG.warn("Global partition item with sourcePartitionKey '{}' could not be found.", partitionKey);
             return Optional.empty();
