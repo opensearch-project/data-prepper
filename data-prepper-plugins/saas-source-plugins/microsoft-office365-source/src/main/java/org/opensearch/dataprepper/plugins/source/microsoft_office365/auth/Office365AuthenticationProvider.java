@@ -93,12 +93,11 @@ public class Office365AuthenticationProvider implements Office365AuthenticationI
 
     @Override
     public void renewGraphCredentials() {
-        Instant currentTime = Instant.now();
-        if (graphExpireTime.isAfter(currentTime) && graphAccessToken != null) {
+        if (graphExpireTime.isAfter(Instant.now()) && graphAccessToken != null) {
             return;
         }
         synchronized (graphLock) {
-            if (graphExpireTime.isAfter(currentTime) && graphAccessToken != null) {
+            if (graphExpireTime.isAfter(Instant.now()) && graphAccessToken != null) {
                 return;
             }
             log.info("Getting new access token for Microsoft Graph API");

@@ -30,8 +30,6 @@ import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestTemplate;
 
 import javax.inject.Named;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -43,6 +41,7 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 import static org.opensearch.dataprepper.logging.DataPrepperMarkers.NOISY;
 import static org.opensearch.dataprepper.plugins.source.microsoft_office365.utils.Constants.CONTENT_TYPES;
+import static org.opensearch.dataprepper.plugins.source.microsoft_office365.utils.Constants.MESSAGE_TRACE;
 
 /**
  * REST client for interacting with Office 365 Management API.
@@ -56,7 +55,6 @@ public class Office365RestClient {
     private static final String MESSAGE_TRACE_ENDPOINT = "/admin/exchange/tracing/messageTraces";
     private static final String DATE_FIELD = "receivedDateTime";
     private static final int MESSAGE_TRACE_PAGE_SIZE = 1000;
-    private static final int MESSAGE_TRACE_MAX_PAGE_SIZE = 5000;
     private static final Duration MESSAGE_TRACE_MAX_QUERY_WINDOW = Duration.ofDays(10);
     private static final DateTimeFormatter ISO_FORMATTER = DateTimeFormatter.ISO_INSTANT;
     private static final String API_CALLS = "apiCalls";
@@ -106,7 +104,7 @@ public class Office365RestClient {
 
             for (String contentType : CONTENT_TYPES) {
                 // Message Trace uses Graph API, not Management API subscriptions
-                if (contentType.equals("MessageTrace")) {
+                if (MESSAGE_TRACE.equals(contentType)) {
                     continue;
                 }
                 final String SUBSCRIPTION_START_URL = MANAGEMENT_API_BASE_URL + "%s/activity/feed/subscriptions/start?contentType=%s";
@@ -276,7 +274,6 @@ public class Office365RestClient {
                             // Graph API pagination: @odata.nextLink in response body
                             String nextPageUri = (String) responseBody.get("@odata.nextLink");
                             if (nextPageUri != null) {
-                                nextPageUri = URLDecoder.decode(nextPageUri, StandardCharsets.UTF_8);
                                 log.debug("Next page URI found: {}", nextPageUri);
                             }
 
