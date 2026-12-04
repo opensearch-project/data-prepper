@@ -52,7 +52,9 @@ public class DataPrepperExtensionPoints implements ExtensionPoints {
 
     @Override
     public <T> T getExtensionProvider(final Class<T> type) {
-        sharedApplicationContext.refresh();
+        if (!sharedApplicationContext.isActive()) {
+            sharedApplicationContext.refresh();
+        }
         return sharedApplicationContext.getBean(type);
     }
 
