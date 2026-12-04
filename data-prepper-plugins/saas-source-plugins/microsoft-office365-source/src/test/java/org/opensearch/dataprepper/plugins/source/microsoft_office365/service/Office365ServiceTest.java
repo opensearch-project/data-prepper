@@ -194,8 +194,8 @@ class Office365ServiceTest {
                 () -> office365Service.searchAuditLogs(logType, startTime, endTime, null)
         );
 
-        assertEquals("Failed to fetch logs for time window " + startTime + " to " + endTime +
-                " for log type " + logType + ".", exception.getMessage());
+        assertEquals("Failed to fetch Exchange for time window " + startTime + " to " + endTime +
+                ".", exception.getMessage());
         assertTrue(exception.isRetryable());
     }
 
@@ -374,7 +374,7 @@ class Office365ServiceTest {
                 () -> office365Service.searchAuditLogs("MessageTrace", startTime, endTime, null)
         );
 
-        assertTrue(exception.getMessage().contains("Failed to fetch message traces"));
+        assertTrue(exception.getMessage().contains("Failed to fetch MessageTrace"));
         assertTrue(exception.isRetryable());
     }
 

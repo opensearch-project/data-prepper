@@ -292,16 +292,16 @@ class Office365AuthenticationProviderTest {
         }
 
         @Test
-        void testRenewGraphCredentialsSkipsIfNotExpired() throws NoSuchFieldException, IllegalAccessException {
+        void testRenewGraphCredentialsAlwaysRenews() throws NoSuchFieldException, IllegalAccessException {
             mockSuccessfulTokenResponse();
 
             // First call fetches token
             authProvider.renewGraphCredentials();
-            // Second call should skip (token not expired)
+            // Second call should also renew (matching renewCredentials behavior)
             authProvider.renewGraphCredentials();
 
-            // Should only have made 1 token request for graph
-            verify(restTemplate, atMost(1)).postForEntity(
+            // Should have made 2 token requests for graph
+            verify(restTemplate, times(2)).postForEntity(
                     anyString(),
                     argThat(entity -> entity.toString().contains("graph.microsoft.com")),
                     eq(Map.class));

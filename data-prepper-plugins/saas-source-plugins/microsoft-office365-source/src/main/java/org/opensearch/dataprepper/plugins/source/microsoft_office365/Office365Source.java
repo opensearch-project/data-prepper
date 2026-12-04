@@ -31,7 +31,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Arrays;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.time.Instant;
 
 import static org.opensearch.dataprepper.plugins.source.microsoft_office365.utils.Constants.PLUGIN_NAME;
@@ -46,7 +45,6 @@ public class Office365Source extends CrawlerSourcePlugin {
     private final Office365SourceConfig office365SourceConfig;
     private final Office365AuthenticationInterface office365AuthProvider;
     private final Office365Service office365Service;
-    private final AtomicBoolean isRunning = new AtomicBoolean(false);
 
     @DataPrepperPluginConstructor
     public Office365Source(final PluginMetrics pluginMetrics,
@@ -85,7 +83,6 @@ public class Office365Source extends CrawlerSourcePlugin {
             super.start(buffer);
         } catch (Exception e) {
             LOG.error("Error starting Office365 Source Plugin", e);
-            isRunning.set(false);
             throw new RuntimeException("Failed to start Office365 Source Plugin", e);
         }
     }

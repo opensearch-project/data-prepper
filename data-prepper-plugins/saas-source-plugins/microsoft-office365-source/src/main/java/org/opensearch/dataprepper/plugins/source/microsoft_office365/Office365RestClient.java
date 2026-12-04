@@ -241,12 +241,12 @@ public class Office365RestClient {
                                                   String pageUri) {
         final String url = pageUri != null ? pageUri : buildMessageTraceUrl(startTime, endTime);
         log.debug("Searching message traces with URL: {}", url);
-        final HttpHeaders headers = new HttpHeaders();
 
         return metricsRecorder.recordSearchLatency(() -> {
             try {
                 return retryHandler.executeWithRetry(
                         () -> {
+                            HttpHeaders headers = new HttpHeaders();
                             headers.setBearerAuth(authConfig.getGraphAccessToken());
                             headers.setContentType(MediaType.APPLICATION_JSON);
                             metricsRecorder.recordDataApiRequest();
@@ -292,6 +292,13 @@ public class Office365RestClient {
     }
 
     private String buildMessageTraceUrl(Instant startTime, Instant endTime) {
+        if (startTime.isAfter(endTime)) {
+            log.warn("Message Trace startTime {} is after endTime {}, swapping", startTime, endTime);
+            Instant temp = startTime;
+            startTime = endTime;
+            endTime = temp;
+        }
+
         Instant effectiveStartTime = startTime;
         if (Duration.between(startTime, endTime).compareTo(MESSAGE_TRACE_MAX_QUERY_WINDOW) > 0) {
             log.warn("Message Trace query window exceeds 10-day limit, clamping startTime");

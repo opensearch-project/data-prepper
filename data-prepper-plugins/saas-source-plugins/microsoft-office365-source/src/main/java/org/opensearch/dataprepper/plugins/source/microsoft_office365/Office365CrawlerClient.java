@@ -178,15 +178,7 @@ public class Office365CrawlerClient implements CrawlerClient<DimensionalTimeSlic
                 }
             }
 
-            bufferWriteLatencyTimer.record(() -> {
-                try {
-                    writeRecordsWithRetry(records, buffer, acknowledgementSet);
-                } catch (Exception e) {
-                    bufferWriteFailuresCounter.increment();
-                    throw e;
-                }
-            });
-
+            flushRecordsToBuffer(records, buffer, acknowledgementSet);
             nextPageUri = response.getNextPageUri();
         } while (nextPageUri != null);
     }
@@ -194,7 +186,6 @@ public class Office365CrawlerClient implements CrawlerClient<DimensionalTimeSlic
     /**
      * Processes Message Trace partitions using the Graph API flow:
      * search → data comes directly in response (no content URI) → write to buffer.
-     * Message Trace records have no "Workload" field.
      */
     private void executeMessageTracePartition(final Instant startTime,
                                                final Instant endTime,
@@ -218,17 +209,28 @@ public class Office365CrawlerClient implements CrawlerClient<DimensionalTimeSlic
                 }
             }
 
-            bufferWriteLatencyTimer.record(() -> {
-                try {
-                    writeRecordsWithRetry(records, buffer, acknowledgementSet);
-                } catch (Exception e) {
-                    bufferWriteFailuresCounter.increment();
-                    throw e;
-                }
-            });
-
+            flushRecordsToBuffer(records, buffer, acknowledgementSet);
             nextPageUri = response.getNextPageUri();
         } while (nextPageUri != null);
+    }
+
+    /**
+     * Adds records to acknowledgement set (once) and writes to buffer with retry.
+     */
+    private void flushRecordsToBuffer(final List<Record<Event>> records,
+                                      final Buffer<Record<Event>> buffer,
+                                      final AcknowledgementSet acknowledgementSet) {
+        if (configuration.isAcknowledgments()) {
+            records.forEach(record -> acknowledgementSet.add(record.getData()));
+        }
+        bufferWriteLatencyTimer.record(() -> {
+            try {
+                writeRecordsWithRetry(records, buffer);
+            } catch (Exception e) {
+                bufferWriteFailuresCounter.increment();
+                throw e;
+            }
+        });
     }
 
     private Record<Event> processAuditLog(Map<String, Object> metadata) throws SaaSCrawlerException {
@@ -273,22 +275,16 @@ public class Office365CrawlerClient implements CrawlerClient<DimensionalTimeSlic
     }
 
     private void writeRecordsWithRetry(final List<Record<Event>> records,
-                                       final Buffer<Record<Event>> buffer,
-                                       final AcknowledgementSet acknowledgementSet) {
+                                       final Buffer<Record<Event>> buffer) {
         bufferWriteAttemptsCounter.increment();
         int retryCount = 0;
-        int currentBackoff = 1000; // Start with 1 second
-        final int maxBackoff = 30000; // Max 30 seconds
+        int currentBackoff = 1000;
+        final int maxBackoff = 30000;
         final int maxRetries = 5;
 
         while (true) {
             try {
-                if (configuration.isAcknowledgments()) {
-                    records.forEach(record -> acknowledgementSet.add(record.getData()));
-                    buffer.writeAll(records, (int) Duration.ofSeconds(BUFFER_TIMEOUT_IN_SECONDS).toMillis());
-                } else {
-                    buffer.writeAll(records, (int) Duration.ofSeconds(BUFFER_TIMEOUT_IN_SECONDS).toMillis());
-                }
+                buffer.writeAll(records, (int) Duration.ofSeconds(BUFFER_TIMEOUT_IN_SECONDS).toMillis());
 
                 if (retryCount > 0) {
                     bufferWriteRetrySuccessCounter.increment();
