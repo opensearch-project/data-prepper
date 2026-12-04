@@ -74,7 +74,9 @@ class ComponentPluginArgumentsContext implements PluginArgumentsContext {
     public Object[] createArguments(final Class<?>[] parameterTypes, final Object ... args) {
         final Map<Class<?>, Supplier<Object>> optionalArgumentsSuppliers = new HashMap<>();
         for (final Object arg: args) {
-            if (Objects.nonNull(arg)) {
+            if (arg instanceof TypedNull) {
+                optionalArgumentsSuppliers.put(((TypedNull) arg).getType(), () -> null);
+            } else if (Objects.nonNull(arg)) {
                 optionalArgumentsSuppliers.put(arg.getClass(), () -> arg);
                 for (final Class<?> interfaceClass: arg.getClass().getInterfaces()) {
                     optionalArgumentsSuppliers.put(interfaceClass, () -> arg);
