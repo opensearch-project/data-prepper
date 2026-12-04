@@ -374,4 +374,32 @@ public class LogSinkTests {
         assertTrue(sink.isReady());
         sink.shutdown();
     }
+
+    @Test
+    void test_sub_second_sampling_period() throws Exception {
+        final LogSink sink = createSink(
+                null,
+                Duration.ofMillis(500),
+                1
+        );
+
+        final Logger logger = replaceLogger(sink);
+
+        final EventHandle firstHandle = mock(EventHandle.class);
+        final EventHandle secondHandle = mock(EventHandle.class);
+
+        final Event firstEvent =
+                createEvent(firstHandle, "{\"event\":\"first\"}");
+
+        final Event secondEvent =
+                createEvent(secondHandle, "{\"event\":\"second\"}");
+
+        sink.output(Collections.singletonList(new Record<>(firstEvent)));
+        sink.output(Collections.singletonList(new Record<>(secondEvent)));
+
+        verify(logger, times(1)).info(anyString());
+
+        verify(firstHandle).release(true);
+        verify(secondHandle).release(true);
+    }
 }

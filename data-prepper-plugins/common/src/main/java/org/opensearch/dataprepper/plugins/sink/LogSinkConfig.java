@@ -38,10 +38,11 @@ public class LogSinkConfig {
         @NotNull
         private Duration period;
 
-        @AssertTrue(message = "Sampling period must be between 1 second and the maximum supported nanosecond duration")
+        @AssertTrue(message = "Sampling period must be positive and within the supported nanosecond range")
         public boolean isPeriodValid() {
             return period == null ||
-                    (period.compareTo(Duration.ofSeconds(1)) >= 0 &&
+                    (!period.isNegative() &&
+                            !period.isZero() &&
                             period.compareTo(Duration.ofNanos(Long.MAX_VALUE)) <= 0);
         }
 
