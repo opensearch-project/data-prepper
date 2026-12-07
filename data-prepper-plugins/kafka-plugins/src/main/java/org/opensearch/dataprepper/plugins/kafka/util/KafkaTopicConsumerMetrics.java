@@ -260,6 +260,16 @@ public class KafkaTopicConsumerMetrics {
         perPartitionLag.put(String.valueOf(partition), 0.0);
     }
 
+    /**
+     * Gets the current lag for the specified partition.
+     * @param partition the partition number
+     * @return Optional containing the lag value, or empty if not tracked
+     */
+    public java.util.Optional<Double> getPartitionLag(final int partition) {
+        final Double lag = perPartitionLag.get(String.valueOf(partition));
+        return java.util.Optional.ofNullable(lag);
+    }
+
     public void recordTimeBetweenPolls() {
         final long timeBetweenPolls = Instant.now().toEpochMilli() - lastPollTime.toEpochMilli();
         timeBetweenPollCalls.record(timeBetweenPolls, TimeUnit.MILLISECONDS);

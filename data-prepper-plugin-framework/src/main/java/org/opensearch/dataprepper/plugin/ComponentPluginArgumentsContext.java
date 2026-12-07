@@ -12,6 +12,7 @@ import org.opensearch.dataprepper.model.plugin.InvalidPluginDefinitionException;
 import org.opensearch.dataprepper.model.plugin.PluginConfigObservable;
 import org.opensearch.dataprepper.model.plugin.PluginFactory;
 import org.opensearch.dataprepper.model.sink.SinkContext;
+import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.BeanFactory;
 
@@ -48,6 +49,25 @@ class ComponentPluginArgumentsContext implements PluginArgumentsContext {
         }
 
         typedArgumentsSuppliers.put(PluginMetrics.class, () -> PluginMetrics.fromPluginSetting(builder.pluginSetting));
+
+        // SourceCompletenessFactory: sources request a completeness tracker with their poll interval.
+        // Returns NoOpSourceCompletenessFactory when the experimental feature is disabled.
+        final PluginSetting pluginSettingForCompleteness = builder.pluginSetting;
+        final Map<Class<?>, Supplier<Object>> additionalSuppliers = builder.additionalTypeArgumentSuppliers;
+        typedArgumentsSuppliers.put(SourceCompletenessFactory.class, new Supplier<Object>() {
+            private volatile SourceCompletenessFactory cached;
+            @Override
+            public Object get() {
+                if (cached == null) {
+                    synchronized (this) {
+                        if (cached == null) {
+                            cached = createSourceCompletenessFactory(pluginSettingForCompleteness, additionalSuppliers);
+                        }
+                    }
+                }
+                return cached;
+            }
+        });
 
         if (builder.pipelineDescription != null) {
             typedArgumentsSuppliers.put(PipelineDescription.class, () -> builder.pipelineDescription);
@@ -117,6 +137,27 @@ class ComponentPluginArgumentsContext implements PluginArgumentsContext {
                 throw new InvalidPluginDefinitionException(UNABLE_TO_CREATE_PLUGIN_PARAMETER + parameterType, e);
             }
         };
+    }
+
+    /**
+     * Creates a SourceCompletenessFactory, returning NoOp when the experimental feature is disabled.
+     */
+    private static SourceCompletenessFactory createSourceCompletenessFactory(
+            final PluginSetting pluginSetting,
+            final Map<Class<?>, Supplier<Object>> additionalSuppliers) {
+        // Check if completeness metrics are enabled in experimental configuration
+        if (additionalSuppliers != null) {
+            final Supplier<Object> configSupplier = additionalSuppliers.get(ExperimentalConfigurationContainer.class);
+            if (configSupplier != null) {
+                final ExperimentalConfigurationContainer container =
+                        (ExperimentalConfigurationContainer) configSupplier.get();
+                if (container != null && container.getExperimental() != null
+                        && !container.getExperimental().isCompletenessMetricsEnabled()) {
+                    return NoOpSourceCompletenessFactory.getInstance();
+                }
+            }
+        }
+        return new DefaultSourceCompletenessFactory(PluginMetrics.fromPluginSetting(pluginSetting));
     }
 
     static class Builder {

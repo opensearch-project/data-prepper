@@ -38,6 +38,8 @@ import org.opensearch.dataprepper.model.event.EventMetadata;
 import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.log.JacksonLog;
 import org.opensearch.dataprepper.model.record.Record;
+import org.opensearch.dataprepper.model.source.SourceCompleteness;
+import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 import org.opensearch.dataprepper.plugins.codec.CompressionOption;
 import org.opensearch.dataprepper.plugins.kafka.configuration.KafkaConsumerConfig;
 import org.opensearch.dataprepper.plugins.kafka.configuration.KafkaKeyMode;
@@ -62,8 +64,10 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -113,6 +117,12 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
     private final Map<Integer, Long> partitionToLastReceivedTimestampMillis;
     private final CompressionOption compressionConfig;
     private final boolean invokeCallbackOnExpiry;
+    // Source completeness tracking
+    private final SourceCompleteness sourceCompleteness;
+    // Per-partition: TreeMap of (offset -> timestamp) for acknowledged batch tracking
+    private final Map<TopicPartition, NavigableMap<Long, Long>> batchEndTimestamps;
+    // Per partition: number of polled batches whose acknowledgement set has not completed yet
+    private final Map<TopicPartition, Integer> pendingAckBatches;
 
     public KafkaCustomConsumer(final KafkaConsumer consumer,
                                final AtomicBoolean shutdownInProgress,
@@ -126,6 +136,23 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
                                final PauseConsumePredicate pauseConsumePredicate,
                                final CompressionOption compressionConfig,
                                final boolean invokeCallbackOnExpiry) {
+        this(consumer, shutdownInProgress, buffer, consumerConfig, topicConfig, schemaType, acknowledgementSetManager, 
+             byteDecoder, topicMetrics, pauseConsumePredicate, compressionConfig, invokeCallbackOnExpiry, null);
+    }
+
+    public KafkaCustomConsumer(final KafkaConsumer consumer,
+                               final AtomicBoolean shutdownInProgress,
+                               final Buffer<Record<Event>> buffer,
+                               final KafkaConsumerConfig consumerConfig,
+                               final TopicConsumerConfig topicConfig,
+                               final String schemaType,
+                               final AcknowledgementSetManager acknowledgementSetManager,
+                               final ByteDecoder byteDecoder,
+                               final KafkaTopicConsumerMetrics topicMetrics,
+                               final PauseConsumePredicate pauseConsumePredicate,
+                               final CompressionOption compressionConfig,
+                               final boolean invokeCallbackOnExpiry,
+                               final SourceCompletenessFactory sourceCompletenessFactory) {
         this.topicName = topicConfig.getName();
         this.topicConfig = topicConfig;
         this.shutdownInProgress = shutdownInProgress;
@@ -154,6 +181,15 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
         this.exponentialBackoff = new ExponentialBackoff(INITIAL_BACKOFF.toMillis(), 2, MAX_BACKOFF.toMillis(), 0);
         this.authFailureAttempts = 0;
         this.compressionConfig = (compressionConfig == null) ? CompressionOption.NONE : compressionConfig;
+        this.batchEndTimestamps = new HashMap<>();
+        this.pendingAckBatches = new HashMap<>();
+        // Create SourceCompleteness with the expected poll interval for staleness detection
+        if (sourceCompletenessFactory != null) {
+            final Duration pollInterval = topicConfig.getMaxPollInterval();
+            this.sourceCompleteness = sourceCompletenessFactory.create(pollInterval);
+        } else {
+            this.sourceCompleteness = null;
+        }
     }
 
     public KafkaCustomConsumer(final KafkaConsumer consumer,
@@ -315,6 +351,113 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
 
         final OffsetAndMetadata offsetAndMetadata = commitTracker.addCompletedOffsets(offsetRange);
         updateOffsetsToCommit(topicPartition, offsetAndMetadata);
+        // Report completeness for acknowledged offset
+        reportAcknowledgedCompleteness(topicPartition, offsetRange.getMaximum());
+    }
+
+    /**
+     * Reports acknowledged completeness for the given partition up to the acknowledged offset.
+     * Uses the timestamp recorded when the batch was polled.
+     */
+    private void reportAcknowledgedCompleteness(final TopicPartition partition, final long acknowledgedOffset) {
+        final SourceCompleteness completeness = sourceCompleteness;
+        if (completeness == null) {
+            return;
+        }
+        final long timestamp;
+        synchronized (batchEndTimestamps) {
+            final NavigableMap<Long, Long> timestamps = batchEndTimestamps.get(partition);
+            if (timestamps == null || timestamps.isEmpty()) {
+                return;
+            }
+            final Map.Entry<Long, Long> floor = timestamps.floorEntry(acknowledgedOffset);
+            if (floor == null) {
+                return;
+            }
+            timestamp = floor.getValue();
+            timestamps.headMap(floor.getKey(), true).clear();
+            // Decrement pending ack batches
+            pendingAckBatches.computeIfPresent(partition, (p, count) -> count <= 1 ? null : count - 1);
+        }
+        completeness.update(partition, Instant.ofEpochMilli(timestamp));
+    }
+
+    /**
+     * Records the end of a batch for completeness tracking.
+     * Called when records are polled from a partition.
+     */
+    private void recordBatchEnd(final TopicPartition partition, final long lastOffset, final long lastTimestampMs) {
+        if (sourceCompleteness == null) {
+            return;
+        }
+        // Handle NO_TIMESTAMP (-1) or invalid timestamps by using current time
+        final long now = System.currentTimeMillis();
+        final long effectiveTimestamp = (lastTimestampMs > 0) ? Math.min(lastTimestampMs, now) : now;
+        synchronized (batchEndTimestamps) {
+            batchEndTimestamps.computeIfAbsent(partition, p -> new TreeMap<>()).put(lastOffset, effectiveTimestamp);
+            if (acknowledgementsEnabled) {
+                pendingAckBatches.merge(partition, 1, Integer::sum);
+            }
+        }
+    }
+
+    /**
+     * For each partition that is caught up (zero lag, nothing pending), report completeness as "now".
+     * This is called every poll loop, ensuring staleness detection works correctly.
+     */
+    @VisibleForTesting
+    void reportCaughtUpPartitions() {
+        final SourceCompleteness completeness = sourceCompleteness;
+        if (completeness == null) {
+            return;
+        }
+        final Set<TopicPartition> owned;
+        synchronized (this) {
+            owned = new HashSet<>(ownedPartitionsEpoch.keySet());
+        }
+        final Instant now = Instant.now();
+        final boolean autoCommit = topicConfig.getAutoCommit();
+
+        for (final TopicPartition partition : owned) {
+            final boolean zeroLag = topicMetrics.getPartitionLag(partition.partition())
+                    .map(lag -> lag == 0.0).orElse(false);
+            if (!zeroLag) {
+                continue;
+            }
+            final boolean pending;
+            synchronized (batchEndTimestamps) {
+                pending = pendingAckBatches.getOrDefault(partition, 0) > 0;
+            }
+            if (pending) {
+                continue;
+            }
+            // With auto_commit, skip the offsetsToCommit check (it's not used)
+            if (!autoCommit) {
+                final boolean uncommitted;
+                synchronized (offsetsToCommit) {
+                    uncommitted = offsetsToCommit.containsKey(partition);
+                }
+                if (uncommitted) {
+                    continue;
+                }
+            }
+            // Partition is caught up: report completeness as now
+            completeness.markCaughtUp(partition);
+        }
+    }
+
+    /**
+     * Releases completeness tracking for a partition (called on revoke).
+     */
+    private void releaseCompleteness(final TopicPartition topicPartition) {
+        final SourceCompleteness completeness = sourceCompleteness;
+        synchronized (batchEndTimestamps) {
+            batchEndTimestamps.remove(topicPartition);
+            pendingAckBatches.remove(topicPartition);
+        }
+        if (completeness != null) {
+            completeness.release(topicPartition);
+        }
     }
 
     private void resetOffsets() {
@@ -455,6 +598,8 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
                 LOG.debug("Exited consume records");
                 topicMetrics.update(consumer);
                 LOG.debug("Updated consumer metrics");
+                // Report completeness for caught-up partitions (for staleness detection)
+                reportCaughtUpPartitions();
                 retryingAfterException = false;
                 outerRetryAttempts = 0;
             } catch (Exception exp) {
@@ -621,6 +766,10 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
             Range<Long> offsetRange = Range.between(firstOffset, lastOffset);
             offsets.put(topicPartition, new CommitOffsetRange(offsetRange, partitionEpoch));
 
+            // Record batch end for completeness tracking
+            final long lastTimestamp = partitionRecords.get(partitionRecords.size() - 1).timestamp();
+            recordBatchEnd(topicPartition, lastOffset, lastTimestamp);
+
             if (acknowledgementsEnabled && !partitionCommitTrackerMap.containsKey(topicPartition.partition())) {
                 partitionCommitTrackerMap.put(topicPartition.partition(),
                         new TopicPartitionCommitTracker(topicPartition, firstOffset));
@@ -673,6 +822,7 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
                 ownedPartitionsEpoch.remove(topicPartition);
                 partitionCommitTrackerMap.remove(topicPartition.partition());
                 topicMetrics.clearPartitionLag(topicPartition.partition());
+                releaseCompleteness(topicPartition);
             }
             if (paused) {
                 consumer.pause(consumer.assignment());

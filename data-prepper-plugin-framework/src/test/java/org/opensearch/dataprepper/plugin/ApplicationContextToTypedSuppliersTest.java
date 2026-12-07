@@ -38,12 +38,16 @@ class ApplicationContextToTypedSuppliersTest {
     @Mock
     private CircuitBreaker circuitBreaker;
 
+    @Mock
+    private ExperimentalConfigurationContainer experimentalConfigurationContainer;
+
     private ApplicationContextToTypedSuppliers createObjectUnderTest() {
         return new ApplicationContextToTypedSuppliers(
                 eventFactory,
                 eventKeyFactory,
                 acknowledgementSetManager,
-                circuitBreaker
+                circuitBreaker,
+                experimentalConfigurationContainer
         );
     }
 
@@ -63,7 +67,7 @@ class ApplicationContextToTypedSuppliersTest {
     void getArgumentsSuppliers_returns_map_with_expected_classes() {
         final Map<Class<?>, Supplier<Object>> argumentsSuppliers = createObjectUnderTest().getArgumentsSuppliers();
 
-        assertThat(argumentsSuppliers.size(), equalTo(4));
+        assertThat(argumentsSuppliers.size(), equalTo(5));
 
         assertThat(argumentsSuppliers, hasKey(EventFactory.class));
         assertThat(argumentsSuppliers.get(EventFactory.class), notNullValue());
@@ -80,6 +84,10 @@ class ApplicationContextToTypedSuppliersTest {
         assertThat(argumentsSuppliers, hasKey(CircuitBreaker.class));
         assertThat(argumentsSuppliers.get(CircuitBreaker.class), notNullValue());
         assertThat(argumentsSuppliers.get(CircuitBreaker.class).get(), equalTo(circuitBreaker));
+
+        assertThat(argumentsSuppliers, hasKey(ExperimentalConfigurationContainer.class));
+        assertThat(argumentsSuppliers.get(ExperimentalConfigurationContainer.class), notNullValue());
+        assertThat(argumentsSuppliers.get(ExperimentalConfigurationContainer.class).get(), equalTo(experimentalConfigurationContainer));
     }
 
     @Test
@@ -88,7 +96,7 @@ class ApplicationContextToTypedSuppliersTest {
 
         final Map<Class<?>, Supplier<Object>> argumentsSuppliers = createObjectUnderTest().getArgumentsSuppliers();
 
-        assertThat(argumentsSuppliers.size(), equalTo(4));
+        assertThat(argumentsSuppliers.size(), equalTo(5));
 
         assertThat(argumentsSuppliers, hasKey(EventFactory.class));
         assertThat(argumentsSuppliers.get(EventFactory.class), notNullValue());

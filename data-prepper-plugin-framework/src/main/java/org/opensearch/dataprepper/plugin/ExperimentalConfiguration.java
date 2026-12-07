@@ -27,6 +27,9 @@ public class ExperimentalConfiguration {
     @JsonProperty("enabled_plugins")
     private Map<String, Set<String>> enabledPlugins;
 
+    @JsonProperty("completeness_metrics")
+    private boolean completenessMetrics = false;
+
     public static ExperimentalConfiguration defaultConfiguration() {
         return new ExperimentalConfiguration();
     }
@@ -48,5 +51,17 @@ public class ExperimentalConfiguration {
      */
     public Map<String, Set<String>> getEnabledPlugins() {
         return enabledPlugins != null ? enabledPlugins : Collections.emptyMap();
+    }
+
+    /**
+     * Gets whether experimental completeness metrics are enabled.
+     * When enabled, sources can report how far they have fully delivered data,
+     * exposing freshness lag metrics with staleness detection.
+     *
+     * @return true if completeness metrics are enabled, false otherwise
+     * @since 2.17
+     */
+    public boolean isCompletenessMetricsEnabled() {
+        return enableAll || completenessMetrics;
     }
 }
