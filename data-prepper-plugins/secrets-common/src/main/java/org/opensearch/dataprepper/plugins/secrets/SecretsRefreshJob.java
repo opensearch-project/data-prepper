@@ -68,14 +68,18 @@ public class SecretsRefreshJob implements Runnable {
                 secretsSupplier.refresh(secretConfigId);
                 refreshSuccessCounter.increment();
                 pluginConfigPublisher.notifyAllPluginConfigObservable();
-            } catch (final Exception e) {
-                if (e instanceof SecretStoreException) {
-                    countReason(((SecretStoreException) e).getReason());
-                }
-                LOG.error("Failed to refresh secrets for secret configuration {}.", secretConfigId, e);
-                refreshFailureCounter.increment();
+            } catch (final SecretStoreException e) {
+                countReason(e.getReason());
+                recordFailure(e);
+            } catch (final RuntimeException e) {
+                recordFailure(e);
             }
         });
+    }
+
+    private void recordFailure(final RuntimeException e) {
+        LOG.error("Failed to refresh secrets for secret configuration {}.", secretConfigId, e);
+        refreshFailureCounter.increment();
     }
 
     private void countReason(final SecretStoreException.Reason reason) {
