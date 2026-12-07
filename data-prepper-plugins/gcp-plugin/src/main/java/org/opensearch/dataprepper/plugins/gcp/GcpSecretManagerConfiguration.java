@@ -37,8 +37,8 @@ public class GcpSecretManagerConfiguration extends SecretStoreConfiguration {
     @Valid
     private GcpConfig gcpConfig;
 
-    @JsonProperty("destroy_replaced_version")
-    private boolean destroyReplacedVersion = true;
+    @JsonProperty("retain_replaced_version")
+    private boolean retainReplacedVersion = false;
 
     public String getSecretId() {
         return secretId;
@@ -50,7 +50,7 @@ public class GcpSecretManagerConfiguration extends SecretStoreConfiguration {
 
     @Override
     public boolean isDestroyReplacedVersion() {
-        return destroyReplacedVersion;
+        return !retainReplacedVersion;
     }
 
     /**

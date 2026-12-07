@@ -57,8 +57,8 @@ class GcpSecretManagerConfigurationTest {
     }
 
     @Test
-    void deserialize_destroy_replaced_version_false_is_used() throws IOException {
-        assertThat(read("secret_id: my-secret\ndestroy_replaced_version: false\n").isDestroyReplacedVersion(), is(false));
+    void deserialize_retain_replaced_version_true_disables_destroy() throws IOException {
+        assertThat(read("secret_id: my-secret\nretain_replaced_version: true\n").isDestroyReplacedVersion(), is(false));
     }
 
     @ParameterizedTest

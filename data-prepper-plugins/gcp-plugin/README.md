@@ -94,7 +94,7 @@ extensions:
         refresh_interval: PT1H
         disable_refresh: false
         skip_validation_on_start: false
-        destroy_replaced_version: true
+        retain_replaced_version: false
       shared-token:
         secret_id: projects/other-project/secrets/api-token
 ```
@@ -105,12 +105,12 @@ extensions:
 * `gcp` (optional): credentials for this store. If it's omitted, `extensions.gcp.configurations.default` is used,
   then Application Default Credentials. These values can't themselves use `${{...}}` references, because
   extension configuration isn't variable-expanded.
-* `destroy_replaced_version` (default `true`): when a plugin writes a secret back (for example the Jira and
-  Confluence sources rotating OAuth tokens), the version that was replaced is destroyed. GCP bills every
-  enabled or disabled version, so without this, each write adds a billed version.
+* `retain_replaced_version` (default `false`): when a plugin writes a secret back (for example the Jira and
+  Confluence sources rotating OAuth tokens), the version that was replaced is destroyed unless this is `true`.
+  GCP bills every enabled or disabled version, so retaining them means each write adds a billed version.
 
 Permissions: reading needs `secretmanager.versions.access`. Write-back needs `secretmanager.versions.add`.
-With `destroy_replaced_version: true` it also needs `secretmanager.versions.destroy`
+Unless `retain_replaced_version` is `true`, it also needs `secretmanager.versions.destroy`
 (`roles/secretmanager.secretVersionManager`).
 
 The plugin calls the Secret Manager v1 REST API directly, so it adds no Google Cloud SDK dependency.
