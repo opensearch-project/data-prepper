@@ -375,9 +375,15 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
                 return;
             }
             timestamp = floor.getValue();
-            timestamps.headMap(floor.getKey(), true).clear();
-            // Decrement pending ack batches
-            pendingAckBatches.computeIfPresent(partition, (p, count) -> count <= 1 ? null : count - 1);
+            // Clear all entries up to and including the floor, counting how many were cleared
+            final NavigableMap<Long, Long> toClear = timestamps.headMap(floor.getKey(), true);
+            final int clearedCount = toClear.size();
+            toClear.clear();
+            // Decrement pending ack batches by the number actually cleared
+            if (acknowledgementsEnabled && clearedCount > 0) {
+                pendingAckBatches.computeIfPresent(partition, (p, count) -> 
+                        count <= clearedCount ? null : count - clearedCount);
+            }
         }
         completeness.update(partition, Instant.ofEpochMilli(timestamp));
     }
@@ -570,6 +576,10 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
         for (final Map.Entry<TopicPartition, OffsetAndMetadata> entry : committedOffsets.entrySet()) {
             final TopicPartition partition = entry.getKey();
             final long committedOffset = entry.getValue().offset() - 1; // offset() is next-to-read, so -1 is last committed
+            // Guard against edge case where offset is 0 (would yield -1)
+            if (committedOffset < 0) {
+                continue;
+            }
             reportAcknowledgedCompleteness(partition, committedOffset);
         }
     }
