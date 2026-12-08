@@ -54,34 +54,46 @@ class DefaultSourceCompletenessTest {
     }
 
     @Test
-    void constructor_registers_the_two_gauges_on_the_plugin_metrics() {
+    void constructor_registers_all_four_gauges_on_the_plugin_metrics() {
         verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.ACKNOWLEDGED_FRESHNESS_LAG), eq(objectUnderTest), any());
+        verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.ACKNOWLEDGED_COMPLETE_UP_TO), eq(objectUnderTest), any());
         verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.REPORTING_PARTITIONS), eq(objectUnderTest), any());
+        verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.STALE_PARTITIONS), eq(objectUnderTest), any());
     }
 
     @Test
     void no_reporting_partitions_means_empty_completeUpTo_and_zero_lag() {
         assertThat(objectUnderTest.completeUpTo(), equalTo(Optional.empty()));
         assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(0.0));
+        assertThat(objectUnderTest.completeUpToEpochMillis(), equalTo(0.0));
         assertThat(gaugeValue(DefaultSourceCompleteness.REPORTING_PARTITIONS), equalTo(0.0));
     }
 
     @Test
-    void single_partition_fresh_update_shows_zero_lag() {
-        // A just-updated partition is fresh, so it shows 0 lag
+    void single_partition_shows_actual_lag_not_zero() {
+        // A partition 30 seconds behind should show 30 seconds lag, not 0
         objectUnderTest.update("orders-0", NOW.minusSeconds(30));
 
-        // Fresh partition: effective completeUpTo = now → lag = 0
-        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(0.0));
-        assertThat(gaugeValue(DefaultSourceCompleteness.ACKNOWLEDGED_FRESHNESS_LAG), equalTo(0.0));
+        assertThat(objectUnderTest.completeUpTo(), equalTo(Optional.of(NOW.minusSeconds(30))));
+        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(30.0));
+        assertThat(objectUnderTest.completeUpToEpochMillis(), equalTo((double) NOW.minusSeconds(30).toEpochMilli()));
     }
 
     @Test
-    void multiple_fresh_partitions_show_zero_lag() {
+    void multiple_partitions_reports_oldest_as_complete_up_to() {
         objectUnderTest.update("orders-0", NOW.minusSeconds(100));
         objectUnderTest.update("orders-1", NOW.minusSeconds(288));
 
-        // All partitions are fresh, so lag = 0
+        // Oldest is 288 seconds behind
+        assertThat(objectUnderTest.completeUpTo(), equalTo(Optional.of(NOW.minusSeconds(288))));
+        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(288.0));
+    }
+
+    @Test
+    void caught_up_partition_shows_zero_lag() {
+        // A partition reporting NOW is caught up - 0 lag
+        objectUnderTest.update("orders-0", NOW);
+
         assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(0.0));
     }
 
@@ -91,33 +103,17 @@ class DefaultSourceCompletenessTest {
         objectUnderTest.update("orders-0", NOW.minusSeconds(60)); // older - should be ignored
 
         // completeUpTo should still be the newer value (NOW-30), not the older one (NOW-60)
-        // But since partition is fresh, lag = 0 regardless
-        // To verify monotonicity, we need to make it stale and check the completeUpTo
-        when(clock.instant()).thenReturn(NOW.plusSeconds(25));
-        when(clock.millis()).thenReturn(NOW.plusSeconds(25).toEpochMilli());
-
-        // Now stale - should use the newer completeUpTo (NOW-30), not the rejected older one (NOW-60)
-        // Lag = (NOW+25) - (NOW-30) = 55 seconds
-        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(55.0));
+        assertThat(objectUnderTest.completeUpTo(), equalTo(Optional.of(NOW.minusSeconds(30))));
+        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(30.0));
     }
 
     @Test
-    void caught_up_partition_uses_now_as_timestamp() {
-        // Both partitions fresh, both show 0 lag
-        objectUnderTest.update("orders-0", NOW.minusSeconds(30));
-        objectUnderTest.update("orders-1", NOW);  // caught up = now
+    void monotonic_update_accepts_newer_values() {
+        objectUnderTest.update("orders-0", NOW.minusSeconds(60));
+        objectUnderTest.update("orders-0", NOW.minusSeconds(30)); // newer - should be accepted
 
-        // All fresh → lag = 0
-        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(0.0));
-    }
-
-    @Test
-    void markCaughtUp_equivalent_to_update_with_now() {
-        // markCaughtUp is a default method that calls update(partition, Instant.now())
-        // We can't easily test the default method with a mock clock, but we can test
-        // that update with NOW gives zero lag
-        objectUnderTest.update("orders-0", NOW);
-        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(0.0));
+        assertThat(objectUnderTest.completeUpTo(), equalTo(Optional.of(NOW.minusSeconds(30))));
+        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(30.0));
     }
 
     @Test
@@ -127,8 +123,9 @@ class DefaultSourceCompletenessTest {
 
         objectUnderTest.release("orders-0");
 
-        // Only orders-1 remains, and it's fresh, so lag = 0
-        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(0.0));
+        // Only orders-1 remains with 5 seconds lag
+        assertThat(objectUnderTest.completeUpTo(), equalTo(Optional.of(NOW.minusSeconds(5))));
+        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(5.0));
         assertThat(gaugeValue(DefaultSourceCompleteness.REPORTING_PARTITIONS), equalTo(1.0));
     }
 
@@ -146,7 +143,8 @@ class DefaultSourceCompletenessTest {
 
     @Test
     void lag_cannot_be_negative() {
-        objectUnderTest.update("orders-0", NOW.plusSeconds(10)); // future time
+        // Future timestamp - lag should be 0, not negative
+        objectUnderTest.update("orders-0", NOW.plusSeconds(10));
 
         assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(0.0));
     }
@@ -161,59 +159,42 @@ class DefaultSourceCompletenessTest {
         objectUnderTest.update(key2, NOW.minusSeconds(50));
 
         // key1Duplicate should map to the same partition as key1
+        // Update with newer timestamp (NOW-80 is after NOW-100)
         objectUnderTest.update(key1Duplicate, NOW.minusSeconds(80));
 
         // Should still have 2 partitions (key1 and key2), not 3
         assertThat(gaugeValue(DefaultSourceCompleteness.REPORTING_PARTITIONS), equalTo(2.0));
-        // Both are fresh, so lag = 0
-        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(0.0));
+        // key1's value is now NOW-80 (the newer value), key2 is NOW-50
+        // Oldest is NOW-80
+        assertThat(objectUnderTest.completeUpTo(), equalTo(Optional.of(NOW.minusSeconds(80))));
     }
 
-    @Test
-    void object_partition_key_monotonic_rejects_older_values() {
-        final TestPartitionKey key1 = new TestPartitionKey("topic", 0);
-        final TestPartitionKey key1Duplicate = new TestPartitionKey("topic", 0);
-
-        objectUnderTest.update(key1, NOW.minusSeconds(50));
-        // Try to update with an OLDER timestamp (NOW-100 is before NOW-50)
-        objectUnderTest.update(key1Duplicate, NOW.minusSeconds(100));
-
-        // Fresh, so lag = 0 (we can't see the actual completeUpTo without making it stale)
-        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(0.0));
-
-        // Make it stale to verify monotonicity
-        when(clock.instant()).thenReturn(NOW.plusSeconds(25));
-        when(clock.millis()).thenReturn(NOW.plusSeconds(25).toEpochMilli());
-
-        // Stale: should use NOW-50 (not the rejected NOW-100)
-        // Lag = (NOW+25) - (NOW-50) = 75 seconds
-        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(75.0));
-    }
-
-    // --- Staleness detection tests (Option B) ---
+    // --- Staleness detection tests ---
 
     @Test
-    void fresh_partition_shows_zero_lag() {
-        // Update partition - it's now fresh
+    void fresh_partition_is_not_stale() {
         objectUnderTest.update("orders-0", NOW.minusSeconds(5));
 
         // Advance clock just within the staleness window (10s * 2 = 20s)
         when(clock.instant()).thenReturn(NOW.plusSeconds(15));
         when(clock.millis()).thenReturn(NOW.plusSeconds(15).toEpochMilli());
 
-        // Fresh partition: effective completeUpTo = now, so lag = 0
-        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(0.0));
+        // Partition is still fresh - stale count should be 0
+        assertThat(objectUnderTest.stalePartitionCount(), equalTo(0.0));
+        // Lag should be (NOW+15) - (NOW-5) = 20 seconds
+        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(20.0));
     }
 
     @Test
-    void stale_partition_lag_grows_from_last_known_complete_up_to() {
+    void stale_partition_is_counted() {
         objectUnderTest.update("orders-0", NOW.minusSeconds(5));
 
         // Advance clock past the staleness window (10s * 2 = 20s) to 25 seconds
         when(clock.instant()).thenReturn(NOW.plusSeconds(25));
         when(clock.millis()).thenReturn(NOW.plusSeconds(25).toEpochMilli());
 
-        // Partition is stale: effective completeUpTo = NOW-5 (last known)
+        // Partition is stale
+        assertThat(objectUnderTest.stalePartitionCount(), equalTo(1.0));
         // Lag = (NOW+25) - (NOW-5) = 30 seconds
         assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(30.0));
     }
@@ -228,31 +209,54 @@ class DefaultSourceCompletenessTest {
         when(clock.millis()).thenReturn(timeAfterStale.toEpochMilli());
 
         // Confirm it's stale
-        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(30.0));
+        assertThat(objectUnderTest.stalePartitionCount(), equalTo(1.0));
 
         // Now update again - this resets the wall-clock time
         objectUnderTest.update("orders-0", timeAfterStale);
 
-        // Now it's fresh again, lag = 0
+        // Now it's fresh again
+        assertThat(objectUnderTest.stalePartitionCount(), equalTo(0.0));
+        // Lag = now - completeUpTo = 0 (caught up)
         assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(0.0));
     }
 
     @Test
-    void zero_poll_interval_disables_staleness_detection_always_uses_complete_up_to() {
-        // Create instance with zero poll interval - staleness detection disabled
+    void zero_poll_interval_disables_staleness_detection() {
+        // This test verifies internal behavior when Duration.ZERO is passed directly to the constructor.
+        // In normal usage, the factory rejects Duration.ZERO with IllegalArgumentException.
+        // This internal behavior exists so if future code paths need to disable staleness,
+        // the class can handle it gracefully.
+        final Clock zeroPollClock = Clock.systemUTC();
         final DefaultSourceCompleteness noStalenessInstance =
-                new DefaultSourceCompleteness(pluginMetrics, Duration.ZERO, clock, STALENESS_MULTIPLIER);
+                new DefaultSourceCompleteness(pluginMetrics, Duration.ZERO, zeroPollClock, STALENESS_MULTIPLIER);
 
-        noStalenessInstance.update("orders-0", NOW.minusSeconds(5));
+        final Instant baseTime = Instant.now();
+        noStalenessInstance.update("orders-0", baseTime.minusSeconds(5));
 
-        // Even far in the future, staleness is disabled, so it uses completeUpTo directly
-        // This means lag grows because we always use the actual completeUpTo, not "now"
-        when(clock.instant()).thenReturn(NOW.plusSeconds(1000));
-        when(clock.millis()).thenReturn(NOW.plusSeconds(1000).toEpochMilli());
+        // isStale always returns false when poll interval is zero
+        assertThat(noStalenessInstance.stalePartitionCount(), equalTo(0.0));
+        // Lag reflects actual position - will be approximately 5 seconds
+        assertThat(noStalenessInstance.freshnessLagSeconds() >= 5.0, equalTo(true));
+    }
 
-        // With staleness disabled: isStale always returns false, so effective = now → lag = 0
-        // Wait - Duration.ZERO means isStale returns false, which means fresh, so effective = now
-        assertThat(noStalenessInstance.freshnessLagSeconds(), equalTo(0.0));
+    @Test
+    void mixed_fresh_and_stale_partitions() {
+        objectUnderTest.update("orders-0", NOW.minusSeconds(100));
+        objectUnderTest.update("orders-1", NOW.minusSeconds(50));
+
+        // Advance clock - both become stale
+        final Instant futureTime = NOW.plusSeconds(25);
+        when(clock.instant()).thenReturn(futureTime);
+        when(clock.millis()).thenReturn(futureTime.toEpochMilli());
+
+        assertThat(objectUnderTest.stalePartitionCount(), equalTo(2.0));
+
+        // Update only orders-1 - it becomes fresh
+        objectUnderTest.update("orders-1", futureTime.minusSeconds(5));
+
+        assertThat(objectUnderTest.stalePartitionCount(), equalTo(1.0));
+        // Oldest is orders-0 at NOW-100, lag = (NOW+25) - (NOW-100) = 125 seconds
+        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(125.0));
     }
 
     @Test

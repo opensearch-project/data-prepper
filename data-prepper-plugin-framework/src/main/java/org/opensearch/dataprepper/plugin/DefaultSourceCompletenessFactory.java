@@ -42,13 +42,20 @@ public class DefaultSourceCompletenessFactory implements SourceCompletenessFacto
      * the poll interval argument). This ensures metrics are registered only once.
      *
      * @param expectedPollInterval the expected interval between poll loops; used for
-     *                             staleness detection. Pass {@link Duration#ZERO} to
-     *                             disable staleness detection.
+     *                             staleness detection. Must be positive (zero and negative
+     *                             values are rejected). Sources without a natural poll
+     *                             interval should use a conservative default (e.g., 5 minutes).
      * @return a SourceCompleteness instance configured for this source
+     * @throws IllegalArgumentException if expectedPollInterval is zero or negative
      */
     @Override
     public SourceCompleteness create(final Duration expectedPollInterval) {
-        Objects.requireNonNull(expectedPollInterval);
+        Objects.requireNonNull(expectedPollInterval, "expectedPollInterval must not be null");
+        if (expectedPollInterval.isZero() || expectedPollInterval.isNegative()) {
+            throw new IllegalArgumentException(
+                    "expectedPollInterval must be positive, got: " + expectedPollInterval +
+                    ". Sources without a natural poll interval should use a conservative default (e.g., Duration.ofMinutes(5)).");
+        }
         // Double-checked locking for thread-safe memoization
         SourceCompleteness result = cached.get();
         if (result == null) {

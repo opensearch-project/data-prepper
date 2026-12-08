@@ -351,8 +351,8 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
 
         final OffsetAndMetadata offsetAndMetadata = commitTracker.addCompletedOffsets(offsetRange);
         updateOffsetsToCommit(topicPartition, offsetAndMetadata);
-        // Report completeness for acknowledged offset
-        reportAcknowledgedCompleteness(topicPartition, offsetRange.getMaximum());
+        // Note: Completeness is reported AFTER successful commit, not here.
+        // See reportCommittedCompleteness() called from commitOffsets().
     }
 
     /**
@@ -533,17 +533,44 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
             }
 
             offsetsToCommit.forEach(((partition, offset) -> updateCommitCountMetric(partition, offset)));
+            // Capture offsets before commit for completeness reporting
+            final Map<TopicPartition, OffsetAndMetadata> committedOffsets = new HashMap<>(offsetsToCommit);
+            boolean commitSucceeded = false;
             try {
                 consumer.commitSync(offsetsToCommit);
                 lastCommitTime = currentTimeMillis;
+                commitSucceeded = true;
             } catch (final RebalanceInProgressException ex) {
                 LOG.error("Failed to commit offsets in topic {} due to rebalance in progress", topicName, ex);
+                // Don't clear offsets - they'll be retried after rebalance completes
                 return;
             } catch (Exception e) {
                 LOG.error("Failed to commit offsets in topic {}", topicName, e);
+                // Fall through to clear offsets for other exceptions
+            }
+
+            // Report completeness only after successful commit
+            if (commitSucceeded) {
+                reportCommittedCompleteness(committedOffsets);
             }
 
             offsetsToCommit.clear();
+        }
+    }
+
+    /**
+     * Reports completeness for successfully committed offsets.
+     * Called only after commitSync succeeds, ensuring completeness reflects durably committed state.
+     */
+    private void reportCommittedCompleteness(final Map<TopicPartition, OffsetAndMetadata> committedOffsets) {
+        final SourceCompleteness completeness = sourceCompleteness;
+        if (completeness == null) {
+            return;
+        }
+        for (final Map.Entry<TopicPartition, OffsetAndMetadata> entry : committedOffsets.entrySet()) {
+            final TopicPartition partition = entry.getKey();
+            final long committedOffset = entry.getValue().offset() - 1; // offset() is next-to-read, so -1 is last committed
+            reportAcknowledgedCompleteness(partition, committedOffset);
         }
     }
 

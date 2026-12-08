@@ -140,22 +140,25 @@ class ComponentPluginArgumentsContext implements PluginArgumentsContext {
     }
 
     /**
-     * Creates a SourceCompletenessFactory, returning NoOp when the experimental feature is disabled.
+     * Creates a SourceCompletenessFactory, returning NoOp unless the experimental feature is explicitly enabled.
+     * Defaults to disabled (NoOp) when configuration is missing or incomplete.
      */
     private static SourceCompletenessFactory createSourceCompletenessFactory(
             final PluginSetting pluginSetting,
             final Map<Class<?>, Supplier<Object>> additionalSuppliers) {
-        // Check if completeness metrics are enabled in experimental configuration
-        if (additionalSuppliers != null) {
-            final Supplier<Object> configSupplier = additionalSuppliers.get(ExperimentalConfigurationContainer.class);
-            if (configSupplier != null) {
-                final ExperimentalConfigurationContainer container =
-                        (ExperimentalConfigurationContainer) configSupplier.get();
-                if (container != null && container.getExperimental() != null
-                        && !container.getExperimental().isCompletenessMetricsEnabled()) {
-                    return NoOpSourceCompletenessFactory.getInstance();
-                }
-            }
+        // Default to disabled - only enable if explicitly configured
+        if (additionalSuppliers == null) {
+            return NoOpSourceCompletenessFactory.getInstance();
+        }
+        final Supplier<Object> configSupplier = additionalSuppliers.get(ExperimentalConfigurationContainer.class);
+        if (configSupplier == null) {
+            return NoOpSourceCompletenessFactory.getInstance();
+        }
+        final ExperimentalConfigurationContainer container =
+                (ExperimentalConfigurationContainer) configSupplier.get();
+        if (container == null || container.getExperimental() == null
+                || !container.getExperimental().isCompletenessMetricsEnabled()) {
+            return NoOpSourceCompletenessFactory.getInstance();
         }
         return new DefaultSourceCompletenessFactory(PluginMetrics.fromPluginSetting(pluginSetting));
     }

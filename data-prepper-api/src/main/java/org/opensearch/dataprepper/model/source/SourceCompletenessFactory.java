@@ -51,9 +51,11 @@ public interface SourceCompletenessFactory {
      * Creates a {@link SourceCompleteness} tracker for this source.
      *
      * @param expectedPollInterval the expected interval between poll loops; used for staleness
-     *                             detection. Pass {@link Duration#ZERO} to disable staleness
-     *                             detection (freshness lag grows continuously between updates).
+     *                             detection. Must be positive (zero and negative values are
+     *                             rejected). Sources without a natural poll interval should
+     *                             use a conservative default (e.g., 5 minutes).
      * @return a new SourceCompleteness instance configured for this source
+     * @throws IllegalArgumentException if expectedPollInterval is zero or negative
      */
     SourceCompleteness create(Duration expectedPollInterval);
 }

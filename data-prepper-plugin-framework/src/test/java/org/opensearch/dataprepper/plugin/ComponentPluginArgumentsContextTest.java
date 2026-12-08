@@ -21,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.BeanFactory;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 
@@ -36,6 +37,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class ComponentPluginArgumentsContextTest {
@@ -289,8 +291,18 @@ class ComponentPluginArgumentsContextTest {
 
     @Test
     void createArguments_with_SourceCompletenessFactory_returns_DefaultSourceCompletenessFactory() {
+        // Set up experimental configuration to enable completeness metrics
+        final ExperimentalConfiguration experimentalConfiguration = mock(ExperimentalConfiguration.class);
+        when(experimentalConfiguration.isCompletenessMetricsEnabled()).thenReturn(true);
+        final ExperimentalConfigurationContainer container = mock(ExperimentalConfigurationContainer.class);
+        when(container.getExperimental()).thenReturn(experimentalConfiguration);
+
+        final Map<Class<?>, Supplier<Object>> additionalSuppliers = new HashMap<>();
+        additionalSuppliers.put(ExperimentalConfigurationContainer.class, () -> container);
+
         final ComponentPluginArgumentsContext objectUnderTest = new ComponentPluginArgumentsContext.Builder()
                 .withPluginSetting(pluginSetting)
+                .withTypeArgumentSuppliers(additionalSuppliers)
                 .build();
 
         final PluginMetrics pluginMetrics = mock(PluginMetrics.class);
@@ -312,5 +324,18 @@ class ComponentPluginArgumentsContextTest {
         // Now verify the gauges were registered when create() was called
         verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.ACKNOWLEDGED_FRESHNESS_LAG), any(), any());
         verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.REPORTING_PARTITIONS), any(), any());
+    }
+
+    @Test
+    void createArguments_with_SourceCompletenessFactory_returns_NoOpFactory_when_feature_disabled() {
+        // No experimental configuration - feature is disabled by default
+        final ComponentPluginArgumentsContext objectUnderTest = new ComponentPluginArgumentsContext.Builder()
+                .withPluginSetting(pluginSetting)
+                .build();
+
+        final Object[] arguments = objectUnderTest.createArguments(new Class[]{SourceCompletenessFactory.class});
+
+        assertThat(arguments.length, equalTo(1));
+        assertThat(arguments[0], instanceOf(NoOpSourceCompletenessFactory.class));
     }
 }

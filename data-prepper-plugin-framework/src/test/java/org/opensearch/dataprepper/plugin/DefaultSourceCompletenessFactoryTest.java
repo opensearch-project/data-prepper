@@ -20,6 +20,7 @@ import org.opensearch.dataprepper.model.source.SourceCompleteness;
 import java.time.Duration;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.sameInstance;
@@ -80,12 +81,16 @@ class DefaultSourceCompletenessFactoryTest {
     }
 
     @Test
-    void create_with_zero_duration_disables_staleness_detection() {
-        final SourceCompleteness result = objectUnderTest.create(Duration.ZERO);
+    void create_with_zero_duration_throws_IllegalArgumentException() {
+        final IllegalArgumentException exception = assertThrows(
+                IllegalArgumentException.class, () -> objectUnderTest.create(Duration.ZERO));
+        assertThat(exception.getMessage(), containsString("must be positive"));
+    }
 
-        assertThat(result, notNullValue());
-        assertThat(result, instanceOf(DefaultSourceCompleteness.class));
-        // The created instance should have staleness detection disabled
-        // We verify this by checking that it was created successfully
+    @Test
+    void create_with_negative_duration_throws_IllegalArgumentException() {
+        final IllegalArgumentException exception = assertThrows(
+                IllegalArgumentException.class, () -> objectUnderTest.create(Duration.ofSeconds(-1)));
+        assertThat(exception.getMessage(), containsString("must be positive"));
     }
 }
