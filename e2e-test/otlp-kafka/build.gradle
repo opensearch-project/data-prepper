@@ -171,8 +171,9 @@ tasks.register('otlpKafkaEndToEndTest', Test) {
 }
 
 // Ensure network is removed AFTER all containers are removed
-removeDataPrepperNetwork.mustRunAfter removeOtlpKafkaDataPrepperContainer
-removeDataPrepperNetwork.mustRunAfter removeKafkaContainer
+tasks.named('removeDataPrepperNetwork') {
+    mustRunAfter 'removeOtlpKafkaDataPrepperContainer', 'removeKafkaContainer'
+}
 
 dependencies {
     integrationTestImplementation project(':data-prepper-api')
