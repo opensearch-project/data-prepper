@@ -23,7 +23,7 @@ import org.opensearch.dataprepper.model.plugin.ExtensionProvider;
 import org.opensearch.dataprepper.model.plugin.PluginConfigPublisher;
 import org.opensearch.dataprepper.model.plugin.PluginConfigValueTranslator;
 import org.opensearch.dataprepper.plugins.secrets.SecretStoreAccessor;
-import org.opensearch.dataprepper.plugins.secrets.SecretVersion;
+import org.opensearch.dataprepper.plugins.secrets.SecretValue;
 import org.opensearch.dataprepper.plugins.secrets.SecretsPluginConfigPublisherExtensionProvider;
 import org.opensearch.dataprepper.plugins.secrets.SecretsPluginConfigValueTranslatorExtensionProvider;
 import org.opensearch.dataprepper.plugins.secrets.SecretsRefreshScheduler;
@@ -76,14 +76,16 @@ class GcpSecretPluginIT {
     private SecretsRefreshScheduler scheduler;
 
     private final List<SecretStoreAccessor> createdAccessors = new ArrayList<>();
+    private final List<Boolean> createdDestroyFlags = new ArrayList<>();
 
     private GcpSecretPlugin createObjectUnderTest(final GcpSecretPluginConfig config) {
-        return new GcpSecretPlugin(config, credentials -> {
+        return new GcpSecretPlugin(config, (credentials, destroyReplacedVersion, destroyFailureCounter) -> {
             final SecretStoreAccessor accessor = mock(SecretStoreAccessor.class);
-            when(accessor.accessLatest(any())).thenAnswer(invocation -> new SecretVersion(
-                    invocation.getArgument(0) + "/versions/1",
-                    "{\"password\":\"from-gcp\"}".getBytes(StandardCharsets.UTF_8)));
+            when(accessor.read(any())).thenAnswer(invocation -> new SecretValue(
+                    "{\"password\":\"from-gcp\"}".getBytes(StandardCharsets.UTF_8),
+                    invocation.getArgument(0) + "/versions/1"));
             createdAccessors.add(accessor);
+            createdDestroyFlags.add(destroyReplacedVersion);
             return accessor;
         }, () -> scheduler);
     }
@@ -118,17 +120,35 @@ class GcpSecretPluginIT {
         assertThat(translator.getPrefix(), equalTo(GcpSecretPlugin.GCP_SECRETS_PREFIX));
         assertThat(translator.translate(STORE_A + ":password"), equalTo("from-gcp"));
         assertThat(providers.get(1).provideInstance(context).orElseThrow(), instanceOf(PluginConfigPublisher.class));
-        assertThat(createdAccessors.size(), equalTo(1));
+        assertThat(createdAccessors.size(), equalTo(2));
+        verify(credentialsSupplier, times(1)).getCredentials(sharedOptions);
         verify(scheduler).schedule(eq(Map.of(STORE_A, configurationA, STORE_B, configurationB)), any(), any(), any());
 
         objectUnderTest.shutdown();
 
         verify(scheduler).shutdown();
         verify(createdAccessors.get(0)).close();
+        verify(createdAccessors.get(1)).close();
     }
 
     @Test
-    void apply_with_different_credentials_creates_one_accessor_per_credentials() {
+    void apply_passes_each_store_its_own_destroy_setting() {
+        final GcpCredentialsOptions sharedOptions = GcpCredentialsOptions.builder().build();
+        when(extensionPoints.getExtensionProvider(GcpCredentialsSupplier.class)).thenReturn(credentialsSupplier);
+        when(credentialsSupplier.getCredentials(sharedOptions)).thenReturn(googleCredentials);
+        when(credentialsSupplier.getDefaultProjectId()).thenReturn(Optional.empty());
+        when(pluginConfig.getSecretManagerConfigurationMap()).thenReturn(Map.of(STORE_A, configurationA));
+        when(configurationA.toCredentialsOptions()).thenReturn(sharedOptions);
+        when(configurationA.resolveSecretName(STORE_A, Optional.empty())).thenReturn("projects/p/secrets/a");
+        when(configurationA.isDestroyReplacedVersion()).thenReturn(false);
+
+        createObjectUnderTest(pluginConfig).apply(extensionPoints);
+
+        assertThat(createdDestroyFlags, equalTo(List.of(false)));
+    }
+
+    @Test
+    void apply_with_different_credentials_creates_one_accessor_per_store() {
         final GcpCredentialsOptions optionsA = GcpCredentialsOptions.builder().build();
         final GcpCredentialsOptions optionsB = GcpCredentialsOptions.builder().withProjectId("other-project").build();
         when(extensionPoints.getExtensionProvider(GcpCredentialsSupplier.class)).thenReturn(credentialsSupplier);

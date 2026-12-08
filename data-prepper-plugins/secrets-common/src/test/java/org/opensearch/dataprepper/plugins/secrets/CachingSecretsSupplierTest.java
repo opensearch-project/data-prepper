@@ -13,15 +13,12 @@ package org.opensearch.dataprepper.plugins.secrets;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.micrometer.core.instrument.Counter;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.plugin.FailedToUpdatePluginConfigValueException;
 
 import java.nio.charset.StandardCharsets;
@@ -34,16 +31,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
-import static org.opensearch.dataprepper.plugins.secrets.CachingSecretsSupplier.SECRETS_VERSION_DESTROY_FAILURE;
-import static org.opensearch.dataprepper.plugins.secrets.CachingSecretsSupplier.SECRET_CONFIG_ID_TAG;
 
 @ExtendWith(MockitoExtension.class)
 class CachingSecretsSupplierTest {
@@ -51,9 +45,9 @@ class CachingSecretsSupplierTest {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() { };
     private static final String SECRET_CONFIG_ID = "test-secret-config";
     private static final String SECRET_NAME = "projects/test-project/secrets/test-secret";
-    private static final String VERSION_1 = SECRET_NAME + "/versions/1";
-    private static final String VERSION_2 = SECRET_NAME + "/versions/2";
-    private static final String VERSION_3 = SECRET_NAME + "/versions/3";
+    private static final String METADATA_1 = "metadata-1";
+    private static final String METADATA_2 = "metadata-2";
+    private static final String METADATA_3 = "metadata-3";
     private static final String JSON_PAYLOAD = "{\"username\":\"user\",\"password\":\"old\"}";
 
     @Mock
@@ -62,29 +56,17 @@ class CachingSecretsSupplierTest {
     @Mock
     private SecretStoreConfiguration configuration;
 
-    @Mock
-    private PluginMetrics pluginMetrics;
-
-    @Mock
-    private Counter destroyFailureCounter;
-
-    @BeforeEach
-    void setUp() {
-        when(pluginMetrics.counterWithTags(SECRETS_VERSION_DESTROY_FAILURE, SECRET_CONFIG_ID_TAG, SECRET_CONFIG_ID))
-                .thenReturn(destroyFailureCounter);
-    }
-
     private CachingSecretsSupplier createObjectUnderTest() {
         return createObjectUnderTest(OBJECT_MAPPER);
     }
 
     private CachingSecretsSupplier createObjectUnderTest(final ObjectMapper objectMapper) {
         return new CachingSecretsSupplier(
-                Map.of(SECRET_CONFIG_ID, new SecretStore(SECRET_NAME, accessor, configuration)), objectMapper, pluginMetrics);
+                Map.of(SECRET_CONFIG_ID, new SecretStore(SECRET_NAME, accessor, configuration)), objectMapper);
     }
 
-    private static SecretVersion version(final String versionName, final String payload) {
-        return new SecretVersion(versionName, payload.getBytes(StandardCharsets.UTF_8));
+    private static SecretValue value(final String metadata, final String payload) {
+        return new SecretValue(payload.getBytes(StandardCharsets.UTF_8), metadata);
     }
 
     private static JsonProcessingException jsonProcessingException() {
@@ -93,14 +75,14 @@ class CachingSecretsSupplierTest {
 
     @Test
     void retrieveValue_with_key_on_json_payload_returns_value() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, JSON_PAYLOAD));
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, JSON_PAYLOAD));
 
         assertThat(createObjectUnderTest().retrieveValue(SECRET_CONFIG_ID, "username"), equalTo("user"));
     }
 
     @Test
     void retrieveValue_with_key_on_plain_string_payload_throws() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, "plain-value"));
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, "plain-value"));
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
 
         final IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
@@ -112,7 +94,7 @@ class CachingSecretsSupplierTest {
 
     @Test
     void retrieveValue_with_missing_key_throws() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, JSON_PAYLOAD));
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, JSON_PAYLOAD));
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
 
         assertThrows(IllegalArgumentException.class, () -> objectUnderTest.retrieveValue(SECRET_CONFIG_ID, "missing"));
@@ -120,7 +102,7 @@ class CachingSecretsSupplierTest {
 
     @Test
     void retrieveValue_with_unknown_secretId_throws() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, JSON_PAYLOAD));
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, JSON_PAYLOAD));
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
 
         assertThrows(IllegalArgumentException.class, () -> objectUnderTest.retrieveValue("unknown", "username"));
@@ -129,14 +111,14 @@ class CachingSecretsSupplierTest {
 
     @Test
     void retrieveValue_without_key_on_plain_string_payload_returns_string() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, "plain-value"));
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, "plain-value"));
 
         assertThat(createObjectUnderTest().retrieveValue(SECRET_CONFIG_ID), equalTo("plain-value"));
     }
 
     @Test
     void retrieveValue_without_key_on_json_payload_returns_json_string() throws JsonProcessingException {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, JSON_PAYLOAD));
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, JSON_PAYLOAD));
 
         final Object result = createObjectUnderTest().retrieveValue(SECRET_CONFIG_ID);
 
@@ -148,7 +130,7 @@ class CachingSecretsSupplierTest {
         final ObjectMapper objectMapper = mock(ObjectMapper.class);
         when(objectMapper.readValue(anyString(), any(TypeReference.class))).thenReturn(Map.of("username", "user"));
         when(objectMapper.writeValueAsString(any())).thenThrow(jsonProcessingException());
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, JSON_PAYLOAD));
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, JSON_PAYLOAD));
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest(objectMapper);
 
         assertThrows(IllegalArgumentException.class, () -> objectUnderTest.retrieveValue(SECRET_CONFIG_ID));
@@ -156,7 +138,7 @@ class CachingSecretsSupplierTest {
 
     @Test
     void constructor_when_accessor_throws_SecretStoreException_rethrows_with_reason_and_store() {
-        when(accessor.accessLatest(SECRET_NAME))
+        when(accessor.read(SECRET_NAME))
                 .thenThrow(new SecretStoreException(SecretStoreException.Reason.NOT_FOUND, "not found"));
 
         final SecretStoreException exception = assertThrows(SecretStoreException.class, this::createObjectUnderTest);
@@ -168,7 +150,7 @@ class CachingSecretsSupplierTest {
 
     @Test
     void constructor_when_accessor_throws_RuntimeException_wraps_as_OTHER() {
-        when(accessor.accessLatest(SECRET_NAME)).thenThrow(new IllegalStateException("boom"));
+        when(accessor.read(SECRET_NAME)).thenThrow(new IllegalStateException("boom"));
 
         final SecretStoreException exception = assertThrows(SecretStoreException.class, this::createObjectUnderTest);
 
@@ -182,24 +164,24 @@ class CachingSecretsSupplierTest {
 
         createObjectUnderTest();
 
-        verify(accessor, never()).accessLatest(anyString());
+        verify(accessor, never()).read(anyString());
     }
 
     @Test
     void retrieveValue_with_skipValidationOnStart_reads_once_on_first_use() {
         when(configuration.isSkipValidationOnStart()).thenReturn(true);
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, JSON_PAYLOAD));
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, JSON_PAYLOAD));
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
 
         assertThat(objectUnderTest.retrieveValue(SECRET_CONFIG_ID, "username"), equalTo("user"));
         assertThat(objectUnderTest.retrieveValue(SECRET_CONFIG_ID, "password"), equalTo("old"));
 
-        verify(accessor, times(1)).accessLatest(SECRET_NAME);
+        verify(accessor, times(1)).read(SECRET_NAME);
     }
 
     @Test
     void refresh_replaces_cached_value_with_latest() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, "first"), version(VERSION_2, "second"));
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, "first"), value(METADATA_2, "second"));
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
 
         objectUnderTest.refresh(SECRET_CONFIG_ID);
@@ -209,8 +191,8 @@ class CachingSecretsSupplierTest {
 
     @Test
     void refresh_when_accessor_fails_keeps_cached_value() {
-        when(accessor.accessLatest(SECRET_NAME))
-                .thenReturn(version(VERSION_1, "first"))
+        when(accessor.read(SECRET_NAME))
+                .thenReturn(value(METADATA_1, "first"))
                 .thenThrow(new SecretStoreException(SecretStoreException.Reason.LIMIT_EXCEEDED, "slow down"));
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
 
@@ -223,107 +205,80 @@ class CachingSecretsSupplierTest {
 
     @Test
     void refresh_with_unknown_secretId_throws() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, "first"));
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, "first"));
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
 
         assertThrows(IllegalArgumentException.class, () -> objectUnderTest.refresh("unknown"));
     }
 
     @Test
-    void updateValue_with_key_adds_updated_json_and_destroys_replaced_version() throws JsonProcessingException {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, JSON_PAYLOAD));
-        when(configuration.isDestroyReplacedVersion()).thenReturn(true);
-        when(accessor.supportsVersionDestroy()).thenReturn(true);
-        when(accessor.addVersion(eq(SECRET_NAME), any(byte[].class))).thenReturn(VERSION_2);
+    void updateValue_with_key_writes_updated_json_and_passes_previous_metadata() throws JsonProcessingException {
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, JSON_PAYLOAD));
+        when(accessor.update(eq(SECRET_NAME), any(byte[].class), eq(METADATA_1))).thenReturn(METADATA_2);
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
 
         final String result = objectUnderTest.updateValue(SECRET_CONFIG_ID, "password", "new");
 
-        assertThat(result, equalTo(VERSION_2));
+        assertThat(result, equalTo(METADATA_2));
         final ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
-        verify(accessor).addVersion(eq(SECRET_NAME), payloadCaptor.capture());
+        verify(accessor).update(eq(SECRET_NAME), payloadCaptor.capture(), eq(METADATA_1));
         assertThat(OBJECT_MAPPER.readValue(new String(payloadCaptor.getValue(), StandardCharsets.UTF_8), MAP_TYPE),
                 equalTo(Map.of("username", "user", "password", "new")));
-        verify(accessor).destroyVersion(VERSION_1);
         assertThat(objectUnderTest.retrieveValue(SECRET_CONFIG_ID, "password"), equalTo("new"));
     }
 
     @Test
-    void updateValue_without_key_on_plain_string_adds_new_value_and_skips_destroy_when_disabled() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, "old-value"));
-        when(configuration.isDestroyReplacedVersion()).thenReturn(false);
-        when(accessor.addVersion(eq(SECRET_NAME), any(byte[].class))).thenReturn(VERSION_2);
+    void updateValue_without_key_on_plain_string_writes_new_value() {
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, "old-value"));
+        when(accessor.update(eq(SECRET_NAME), any(byte[].class), eq(METADATA_1))).thenReturn(METADATA_2);
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
 
-        assertThat(objectUnderTest.updateValue(SECRET_CONFIG_ID, "new-value"), equalTo(VERSION_2));
+        assertThat(objectUnderTest.updateValue(SECRET_CONFIG_ID, "new-value"), equalTo(METADATA_2));
 
         final ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
-        verify(accessor).addVersion(eq(SECRET_NAME), payloadCaptor.capture());
+        verify(accessor).update(eq(SECRET_NAME), payloadCaptor.capture(), eq(METADATA_1));
         assertThat(new String(payloadCaptor.getValue(), StandardCharsets.UTF_8), equalTo("new-value"));
-        verify(accessor, never()).destroyVersion(anyString());
         assertThat(objectUnderTest.retrieveValue(SECRET_CONFIG_ID), equalTo("new-value"));
     }
 
     @Test
-    void updateValue_when_destroy_not_supported_does_not_destroy() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, "old-value"));
-        when(configuration.isDestroyReplacedVersion()).thenReturn(true);
-        when(accessor.supportsVersionDestroy()).thenReturn(false);
-        when(accessor.addVersion(eq(SECRET_NAME), any(byte[].class))).thenReturn(VERSION_2);
+    void updateValue_when_store_returns_no_metadata_returns_null() {
+        when(accessor.read(SECRET_NAME)).thenReturn(value(null, "old-value"));
+        when(accessor.update(eq(SECRET_NAME), any(byte[].class), isNull())).thenReturn(null);
 
-        createObjectUnderTest().updateValue(SECRET_CONFIG_ID, "new-value");
-
-        verify(accessor, never()).destroyVersion(anyString());
+        assertThat(createObjectUnderTest().updateValue(SECRET_CONFIG_ID, "new-value"), equalTo(null));
     }
 
     @Test
-    void updateValue_when_destroy_fails_returns_new_version_and_counts_failure() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, "old-value"));
-        when(configuration.isDestroyReplacedVersion()).thenReturn(true);
-        when(accessor.supportsVersionDestroy()).thenReturn(true);
-        when(accessor.addVersion(eq(SECRET_NAME), any(byte[].class))).thenReturn(VERSION_2);
-        doThrow(new SecretStoreException(SecretStoreException.Reason.ACCESS_DENIED, "denied"))
-                .when(accessor).destroyVersion(VERSION_1);
-        final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
-
-        assertThat(objectUnderTest.updateValue(SECRET_CONFIG_ID, "new-value"), equalTo(VERSION_2));
-
-        verify(destroyFailureCounter).increment();
-        assertThat(objectUnderTest.retrieveValue(SECRET_CONFIG_ID), equalTo("new-value"));
-    }
-
-    @Test
-    void updateValue_twice_destroys_each_replaced_version_in_order() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, JSON_PAYLOAD));
-        when(configuration.isDestroyReplacedVersion()).thenReturn(true);
-        when(accessor.supportsVersionDestroy()).thenReturn(true);
-        when(accessor.addVersion(eq(SECRET_NAME), any(byte[].class))).thenReturn(VERSION_2, VERSION_3);
+    void updateValue_twice_passes_each_previous_metadata_in_order() {
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, JSON_PAYLOAD));
+        when(accessor.update(eq(SECRET_NAME), any(byte[].class), any())).thenReturn(METADATA_2, METADATA_3);
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
 
         objectUnderTest.updateValue(SECRET_CONFIG_ID, "username", "new-access-token");
         objectUnderTest.updateValue(SECRET_CONFIG_ID, "password", "new-refresh-token");
 
         final InOrder inOrder = inOrder(accessor);
-        inOrder.verify(accessor).destroyVersion(VERSION_1);
-        inOrder.verify(accessor).destroyVersion(VERSION_2);
+        inOrder.verify(accessor).update(eq(SECRET_NAME), any(byte[].class), eq(METADATA_1));
+        inOrder.verify(accessor).update(eq(SECRET_NAME), any(byte[].class), eq(METADATA_2));
         assertThat(objectUnderTest.retrieveValue(SECRET_CONFIG_ID, "username"), equalTo("new-access-token"));
         assertThat(objectUnderTest.retrieveValue(SECRET_CONFIG_ID, "password"), equalTo("new-refresh-token"));
     }
 
     @Test
     void updateValue_with_null_key_on_json_secret_throws_and_does_not_write() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, JSON_PAYLOAD));
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, JSON_PAYLOAD));
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
 
         assertThrows(IllegalArgumentException.class, () -> objectUnderTest.updateValue(SECRET_CONFIG_ID, "new-value"));
 
-        verify(accessor, never()).addVersion(anyString(), any(byte[].class));
+        verify(accessor, never()).update(anyString(), any(byte[].class), any());
     }
 
     @Test
-    void updateValue_when_addVersion_fails_throws_and_keeps_cached_value() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, "old-value"));
-        when(accessor.addVersion(eq(SECRET_NAME), any(byte[].class)))
+    void updateValue_when_update_fails_throws_and_keeps_cached_value() {
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, "old-value"));
+        when(accessor.update(eq(SECRET_NAME), any(byte[].class), eq(METADATA_1)))
                 .thenThrow(new SecretStoreException(SecretStoreException.Reason.OTHER, "failed"));
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
 
@@ -331,23 +286,19 @@ class CachingSecretsSupplierTest {
                 () -> objectUnderTest.updateValue(SECRET_CONFIG_ID, "new-value"));
 
         assertThat(objectUnderTest.retrieveValue(SECRET_CONFIG_ID), equalTo("old-value"));
-        verify(accessor, never()).destroyVersion(anyString());
     }
 
     @Test
     void updateValue_with_skipValidationOnStart_reads_before_writing() {
         when(configuration.isSkipValidationOnStart()).thenReturn(true);
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, JSON_PAYLOAD));
-        when(configuration.isDestroyReplacedVersion()).thenReturn(true);
-        when(accessor.supportsVersionDestroy()).thenReturn(true);
-        when(accessor.addVersion(eq(SECRET_NAME), any(byte[].class))).thenReturn(VERSION_2);
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, JSON_PAYLOAD));
+        when(accessor.update(eq(SECRET_NAME), any(byte[].class), eq(METADATA_1))).thenReturn(METADATA_2);
 
         createObjectUnderTest().updateValue(SECRET_CONFIG_ID, "password", "new");
 
         final InOrder inOrder = inOrder(accessor);
-        inOrder.verify(accessor).accessLatest(SECRET_NAME);
-        inOrder.verify(accessor).addVersion(eq(SECRET_NAME), any(byte[].class));
-        inOrder.verify(accessor).destroyVersion(VERSION_1);
+        inOrder.verify(accessor).read(SECRET_NAME);
+        inOrder.verify(accessor).update(eq(SECRET_NAME), any(byte[].class), eq(METADATA_1));
     }
 
     @Test
@@ -355,20 +306,20 @@ class CachingSecretsSupplierTest {
         final ObjectMapper objectMapper = mock(ObjectMapper.class);
         when(objectMapper.readValue(anyString(), any(TypeReference.class))).thenReturn(Map.of("username", "user"));
         when(objectMapper.writeValueAsString(any())).thenThrow(jsonProcessingException());
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, JSON_PAYLOAD));
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, JSON_PAYLOAD));
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest(objectMapper);
 
         assertThrows(IllegalArgumentException.class,
                 () -> objectUnderTest.updateValue(SECRET_CONFIG_ID, "username", "new"));
-        verify(accessor, never()).addVersion(anyString(), any(byte[].class));
+        verify(accessor, never()).update(anyString(), any(byte[].class), any());
     }
 
     @Test
     void updateValue_with_unknown_secretId_throws() {
-        when(accessor.accessLatest(SECRET_NAME)).thenReturn(version(VERSION_1, "old-value"));
+        when(accessor.read(SECRET_NAME)).thenReturn(value(METADATA_1, "old-value"));
         final CachingSecretsSupplier objectUnderTest = createObjectUnderTest();
 
         assertThrows(IllegalArgumentException.class, () -> objectUnderTest.updateValue("unknown", "new-value"));
-        verifyNoInteractions(destroyFailureCounter);
+        verify(accessor, never()).update(anyString(), any(byte[].class), any());
     }
 }

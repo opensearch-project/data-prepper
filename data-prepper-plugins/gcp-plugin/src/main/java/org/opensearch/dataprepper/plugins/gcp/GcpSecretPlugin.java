@@ -12,6 +12,7 @@ package org.opensearch.dataprepper.plugins.gcp;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.auth.oauth2.GoogleCredentials;
+import io.micrometer.core.instrument.Counter;
 import org.opensearch.dataprepper.gcp.api.GcpCredentialsOptions;
 import org.opensearch.dataprepper.gcp.api.GcpCredentialsSupplier;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
@@ -29,15 +30,16 @@ import org.opensearch.dataprepper.plugins.secrets.SecretsPluginConfigPublisher;
 import org.opensearch.dataprepper.plugins.secrets.SecretsPluginConfigPublisherExtensionProvider;
 import org.opensearch.dataprepper.plugins.secrets.SecretsPluginConfigValueTranslator;
 import org.opensearch.dataprepper.plugins.secrets.SecretsPluginConfigValueTranslatorExtensionProvider;
+import org.opensearch.dataprepper.plugins.secrets.SecretsRefreshJob;
 import org.opensearch.dataprepper.plugins.secrets.SecretsRefreshScheduler;
 import org.opensearch.dataprepper.plugins.secrets.SecretsSupplier;
+import org.opensearch.dataprepper.plugins.secrets.VersionedSecretStoreAccessor;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -51,7 +53,7 @@ public class GcpSecretPlugin implements ExtensionPlugin {
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     private final GcpSecretPluginConfig gcpSecretPluginConfig;
-    private final Function<GoogleCredentials, SecretStoreAccessor> accessorFactory;
+    private final AccessorFactory accessorFactory;
     private final Supplier<SecretsRefreshScheduler> schedulerFactory;
     private final List<SecretStoreAccessor> accessors = new ArrayList<>();
     private SecretsRefreshScheduler secretsRefreshScheduler;
@@ -62,7 +64,7 @@ public class GcpSecretPlugin implements ExtensionPlugin {
     }
 
     GcpSecretPlugin(final GcpSecretPluginConfig gcpSecretPluginConfig,
-                    final Function<GoogleCredentials, SecretStoreAccessor> accessorFactory,
+                    final AccessorFactory accessorFactory,
                     final Supplier<SecretsRefreshScheduler> schedulerFactory) {
         this.gcpSecretPluginConfig = gcpSecretPluginConfig;
         this.accessorFactory = accessorFactory;
@@ -77,7 +79,7 @@ public class GcpSecretPlugin implements ExtensionPlugin {
             final GcpCredentialsSupplier credentialsSupplier = extensionPoints.getExtensionProvider(GcpCredentialsSupplier.class);
             final PluginMetrics pluginMetrics = PluginMetrics.fromNames("secrets", "gcp");
             final SecretsSupplier secretsSupplier =
-                    new CachingSecretsSupplier(createSecretStores(credentialsSupplier), OBJECT_MAPPER, pluginMetrics);
+                    new CachingSecretsSupplier(createSecretStores(credentialsSupplier, pluginMetrics), OBJECT_MAPPER);
             pluginConfigPublisher = new SecretsPluginConfigPublisher();
             pluginConfigValueTranslator = new SecretsPluginConfigValueTranslator(GCP_SECRETS_PREFIX, secretsSupplier);
             secretsRefreshScheduler = schedulerFactory.get();
@@ -96,17 +98,25 @@ public class GcpSecretPlugin implements ExtensionPlugin {
         accessors.forEach(SecretStoreAccessor::close);
     }
 
-    private Map<String, SecretStore> createSecretStores(final GcpCredentialsSupplier credentialsSupplier) {
-        final Map<GcpCredentialsOptions, SecretStoreAccessor> accessorsByOptions = new HashMap<>();
+    private Map<String, SecretStore> createSecretStores(final GcpCredentialsSupplier credentialsSupplier,
+                                                        final PluginMetrics pluginMetrics) {
+        final Map<GcpCredentialsOptions, GoogleCredentials> credentialsByOptions = new HashMap<>();
         final Optional<String> defaultProjectId = credentialsSupplier.getDefaultProjectId();
         final Map<String, SecretStore> secretStores = new HashMap<>();
         gcpSecretPluginConfig.getSecretManagerConfigurationMap().forEach((secretConfigId, configuration) -> {
-            final SecretStoreAccessor accessor = accessorsByOptions.computeIfAbsent(configuration.toCredentialsOptions(),
-                    options -> accessorFactory.apply(credentialsSupplier.getCredentials(options)));
+            final GoogleCredentials credentials = credentialsByOptions.computeIfAbsent(configuration.toCredentialsOptions(),
+                    credentialsSupplier::getCredentials);
+            final SecretStoreAccessor accessor = accessorFactory.create(credentials, configuration.isDestroyReplacedVersion(),
+                    pluginMetrics.counterWithTags(VersionedSecretStoreAccessor.SECRETS_VERSION_DESTROY_FAILURE,
+                            SecretsRefreshJob.SECRET_CONFIG_ID_TAG, secretConfigId));
+            accessors.add(accessor);
             secretStores.put(secretConfigId, new SecretStore(
                     configuration.resolveSecretName(secretConfigId, defaultProjectId), accessor, configuration));
         });
-        accessors.addAll(accessorsByOptions.values());
         return secretStores;
+    }
+
+    interface AccessorFactory {
+        SecretStoreAccessor create(GoogleCredentials credentials, boolean destroyReplacedVersion, Counter destroyFailureCounter);
     }
 }

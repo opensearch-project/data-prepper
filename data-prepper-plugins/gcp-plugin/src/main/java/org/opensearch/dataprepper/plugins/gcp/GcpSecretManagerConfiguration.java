@@ -48,7 +48,6 @@ public class GcpSecretManagerConfiguration extends SecretStoreConfiguration {
         return gcpConfig;
     }
 
-    @Override
     public boolean isDestroyReplacedVersion() {
         return !retainReplacedVersion;
     }

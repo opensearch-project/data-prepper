@@ -27,7 +27,7 @@ public interface SecretsSupplier {
      * @param secretId      The id of the secret to be updated
      * @param keyToUpdate   The key of the secret to be updated
      * @param newValueToSet The value of the secret to be updated
-     * @return The version id of the secret after the update
+     * @return An identifier of the secret after the update, such as its version id, or null
      */
     String updateValue(String secretId, String keyToUpdate, Object newValueToSet);
 
@@ -37,7 +37,7 @@ public interface SecretsSupplier {
      *
      * @param secretId      The id of the secret to be updated
      * @param newValueToSet The value of the secret to be updated
-     * @return The version id of the secret after the update
+     * @return An identifier of the secret after the update, such as its version id, or null
      */
     String updateValue(String secretId, Object newValueToSet);
 }

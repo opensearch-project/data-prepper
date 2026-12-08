@@ -15,9 +15,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.auth.oauth2.GoogleCredentials;
-import org.opensearch.dataprepper.plugins.secrets.SecretStoreAccessor;
+import io.micrometer.core.instrument.Counter;
 import org.opensearch.dataprepper.plugins.secrets.SecretStoreException;
 import org.opensearch.dataprepper.plugins.secrets.SecretVersion;
+import org.opensearch.dataprepper.plugins.secrets.VersionedSecretStoreAccessor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -33,9 +34,9 @@ import java.util.Map;
 import java.util.zip.CRC32C;
 
 /**
- * A {@link SecretStoreAccessor} for GCP Secret Manager using its v1 REST API.
+ * A {@link VersionedSecretStoreAccessor} for GCP Secret Manager using its v1 REST API.
  */
-class GcpSecretManagerAccessor implements SecretStoreAccessor {
+class GcpSecretManagerAccessor extends VersionedSecretStoreAccessor {
     static final URI DEFAULT_ENDPOINT = URI.create("https://secretmanager.googleapis.com/");
     static final int MAX_ATTEMPTS = 3;
     static final long BASE_BACKOFF_MILLIS = 500L;
@@ -50,16 +51,21 @@ class GcpSecretManagerAccessor implements SecretStoreAccessor {
     private final ObjectMapper objectMapper;
     private final Sleeper sleeper;
 
-    GcpSecretManagerAccessor(final GoogleCredentials credentials) {
-        this(credentials, HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(), DEFAULT_ENDPOINT,
-                new ObjectMapper(), Thread::sleep);
+    GcpSecretManagerAccessor(final GoogleCredentials credentials,
+                             final boolean destroyReplacedVersion,
+                             final Counter destroyFailureCounter) {
+        this(credentials, destroyReplacedVersion, destroyFailureCounter,
+                HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(), DEFAULT_ENDPOINT, new ObjectMapper(), Thread::sleep);
     }
 
     GcpSecretManagerAccessor(final GoogleCredentials credentials,
+                             final boolean destroyReplacedVersion,
+                             final Counter destroyFailureCounter,
                              final HttpClient httpClient,
                              final URI endpoint,
                              final ObjectMapper objectMapper,
                              final Sleeper sleeper) {
+        super(destroyReplacedVersion, destroyFailureCounter);
         this.credentials = credentials;
         this.httpClient = httpClient;
         this.endpoint = endpoint;
@@ -68,7 +74,7 @@ class GcpSecretManagerAccessor implements SecretStoreAccessor {
     }
 
     @Override
-    public SecretVersion accessLatest(final String secretName) {
+    protected SecretVersion readLatestVersion(final String secretName) {
         final JsonNode response = send("GET", secretName + "/versions/latest:access", null);
         final String versionName = response.path("name").asText();
         final JsonNode payload = response.path("payload");
@@ -88,7 +94,7 @@ class GcpSecretManagerAccessor implements SecretStoreAccessor {
     }
 
     @Override
-    public String addVersion(final String secretName, final byte[] payload) {
+    protected String addVersion(final String secretName, final byte[] payload) {
         final ObjectNode body = objectMapper.createObjectNode();
         final ObjectNode payloadNode = body.putObject("payload");
         payloadNode.put("data", Base64.getEncoder().encodeToString(payload));
@@ -97,12 +103,7 @@ class GcpSecretManagerAccessor implements SecretStoreAccessor {
     }
 
     @Override
-    public boolean supportsVersionDestroy() {
-        return true;
-    }
-
-    @Override
-    public void destroyVersion(final String versionName) {
+    protected void destroyVersion(final String versionName) {
         send("POST", versionName + ":destroy", "{}");
     }
 

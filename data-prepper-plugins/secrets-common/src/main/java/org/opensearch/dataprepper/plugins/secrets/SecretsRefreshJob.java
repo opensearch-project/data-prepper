@@ -27,7 +27,7 @@ public class SecretsRefreshJob implements Runnable {
     static final String SECRETS_SECRET_NOT_FOUND = "secretsSecretNotFound";
     static final String SECRETS_LIMIT_EXCEEDED = "secretsLimitExceeded";
     static final String SECRETS_ACCESS_DENIED = "secretsAccessDenied";
-    static final String SECRET_CONFIG_ID_TAG = "secretConfigId";
+    public static final String SECRET_CONFIG_ID_TAG = "secretConfigId";
     private static final Logger LOG = LoggerFactory.getLogger(SecretsRefreshJob.class);
 
     private final String secretConfigId;

@@ -13,8 +13,6 @@ package org.opensearch.dataprepper.plugins.secrets;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.micrometer.core.instrument.Counter;
-import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.plugin.FailedToUpdatePluginConfigValueException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,42 +20,33 @@ import org.slf4j.LoggerFactory;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
  * A {@link SecretsSupplier} that caches secrets read through a {@link SecretStoreAccessor}.
  */
 public class CachingSecretsSupplier implements SecretsSupplier {
-    static final String SECRETS_VERSION_DESTROY_FAILURE = "secretsVersionDestroyFailure";
-    static final String SECRET_CONFIG_ID_TAG = "secretConfigId";
     private static final Logger LOG = LoggerFactory.getLogger(CachingSecretsSupplier.class);
     private static final TypeReference<Map<String, Object>> MAP_TYPE_REFERENCE = new TypeReference<>() { };
     private static final CachedSecret NOT_LOADED = new CachedSecret(null, null);
 
     private final Map<String, SecretStore> secretStores;
     private final ObjectMapper objectMapper;
-    private final Map<String, Counter> destroyFailureCounters;
     private final ConcurrentMap<String, CachedSecret> cachedSecrets = new ConcurrentHashMap<>();
 
     /**
      * Creates the supplier and reads every store not marked {@code skip_validation_on_start}.
      *
-     * @param secretStores  the configured stores, keyed by secret configuration ID
-     * @param objectMapper  used to parse and serialize JSON payloads
-     * @param pluginMetrics used for the {@code secretsVersionDestroyFailure} counter
+     * @param secretStores the configured stores, keyed by secret configuration ID
+     * @param objectMapper used to parse and serialize JSON payloads
      * @throws SecretStoreException if a store cannot be read at startup
      */
     public CachingSecretsSupplier(final Map<String, SecretStore> secretStores,
-                                  final ObjectMapper objectMapper,
-                                  final PluginMetrics pluginMetrics) {
+                                  final ObjectMapper objectMapper) {
         this.secretStores = Map.copyOf(secretStores);
         this.objectMapper = objectMapper;
-        this.destroyFailureCounters = this.secretStores.keySet().stream()
-                .collect(Collectors.toMap(Function.identity(), secretConfigId -> pluginMetrics.counterWithTags(
-                        SECRETS_VERSION_DESTROY_FAILURE, SECRET_CONFIG_ID_TAG, secretConfigId)));
         this.secretStores.forEach((secretConfigId, secretStore) -> {
             if (secretStore.getConfiguration().isSkipValidationOnStart()) {
                 LOG.info("Skipping secret retrieval on start for secret configuration {} (skip_validation_on_start=true).",
@@ -124,33 +113,19 @@ public class CachingSecretsSupplier implements SecretsSupplier {
                 updatedValue = newValueToSet;
                 payload = String.valueOf(newValueToSet);
             }
-            final String newVersionName;
+            final Object newMetadata;
             try {
-                newVersionName = secretStore.getAccessor()
-                        .addVersion(secretStore.getSecretName(), payload.getBytes(StandardCharsets.UTF_8));
+                newMetadata = secretStore.getAccessor()
+                        .update(secretStore.getSecretName(), payload.getBytes(StandardCharsets.UTF_8), loaded.metadata);
             } catch (final RuntimeException e) {
                 throw new FailedToUpdatePluginConfigValueException(String.format(
                         "Failed to update the secret: %s to put a new value for the key: %s",
                         secretStore.getSecretName(), keyToUpdate), e);
             }
-            LOG.info("Updated key: {} in the secret configuration {}. New version is {}.", keyToUpdate, id, newVersionName);
-            destroyReplacedVersion(id, secretStore, loaded.versionName);
-            return new CachedSecret(updatedValue, newVersionName);
+            LOG.info("Updated key: {} in the secret configuration {}.", keyToUpdate, id);
+            return new CachedSecret(updatedValue, newMetadata);
         });
-        return updated.versionName;
-    }
-
-    private void destroyReplacedVersion(final String secretConfigId, final SecretStore secretStore,
-                                        final String replacedVersionName) {
-        if (!secretStore.getConfiguration().isDestroyReplacedVersion() || !secretStore.getAccessor().supportsVersionDestroy()) {
-            return;
-        }
-        try {
-            secretStore.getAccessor().destroyVersion(replacedVersionName);
-        } catch (final RuntimeException e) {
-            destroyFailureCounters.get(secretConfigId).increment();
-            LOG.warn("Unable to destroy replaced version {} of secret configuration {}.", replacedVersionName, secretConfigId, e);
-        }
+        return Objects.toString(updated.metadata, null);
     }
 
     private CachedSecret getLoadedSecret(final String secretId) {
@@ -173,9 +148,9 @@ public class CachingSecretsSupplier implements SecretsSupplier {
     }
 
     private CachedSecret load(final String secretConfigId, final SecretStore secretStore) {
-        final SecretVersion secretVersion;
+        final SecretValue secretValue;
         try {
-            secretVersion = secretStore.getAccessor().accessLatest(secretStore.getSecretName());
+            secretValue = secretStore.getAccessor().read(secretStore.getSecretName());
         } catch (final SecretStoreException e) {
             throw new SecretStoreException(e.getReason(), String.format(
                     "Unable to retrieve secret %s for secret configuration %s: %s",
@@ -185,7 +160,7 @@ public class CachingSecretsSupplier implements SecretsSupplier {
                     "Unable to retrieve secret %s for secret configuration %s",
                     secretStore.getSecretName(), secretConfigId), e);
         }
-        return new CachedSecret(parse(secretVersion.getPayload()), secretVersion.getVersionName());
+        return new CachedSecret(parse(secretValue.getPayload()), secretValue.getMetadata());
     }
 
     private Object parse(final byte[] payload) {
@@ -208,11 +183,11 @@ public class CachingSecretsSupplier implements SecretsSupplier {
 
     private static final class CachedSecret {
         private final Object value;
-        private final String versionName;
+        private final Object metadata;
 
-        private CachedSecret(final Object value, final String versionName) {
+        private CachedSecret(final Object value, final Object metadata) {
             this.value = value;
-            this.versionName = versionName;
+            this.metadata = metadata;
         }
     }
 }

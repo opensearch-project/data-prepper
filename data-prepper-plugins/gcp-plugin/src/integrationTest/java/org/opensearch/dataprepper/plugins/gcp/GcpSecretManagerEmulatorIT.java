@@ -20,7 +20,6 @@ import io.micrometer.core.instrument.Counter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
-import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.plugins.secrets.CachingSecretsSupplier;
 import org.opensearch.dataprepper.plugins.secrets.SecretStore;
 import org.opensearch.dataprepper.plugins.secrets.SecretStoreException;
@@ -38,9 +37,7 @@ import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 @EnabledIfSystemProperty(named = "tests.gcp.secrets.emulator.endpoint", matches = ".+")
 class GcpSecretManagerEmulatorIT {
@@ -60,7 +57,7 @@ class GcpSecretManagerEmulatorIT {
         httpClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
         final GoogleCredentials credentials =
                 GoogleCredentials.create(new AccessToken("emulator-token", new Date(System.currentTimeMillis() + 3_600_000L)));
-        accessor = new GcpSecretManagerAccessor(credentials, httpClient, endpoint, JSON, Thread::sleep);
+        accessor = new GcpSecretManagerAccessor(credentials, true, mock(Counter.class), httpClient, endpoint, JSON, Thread::sleep);
         final String secretId = "it-" + UUID.randomUUID();
         secretName = "projects/" + PROJECT + "/secrets/" + secretId;
         final HttpResponse<String> created = httpClient.send(HttpRequest.newBuilder(
@@ -75,9 +72,7 @@ class GcpSecretManagerEmulatorIT {
         final GcpSecretManagerConfiguration configuration = new ObjectMapper(new YAMLFactory())
                 .registerModule(new JavaTimeModule())
                 .readValue("secret_id: " + secretName + "\n", GcpSecretManagerConfiguration.class);
-        final PluginMetrics pluginMetrics = mock(PluginMetrics.class);
-        when(pluginMetrics.counterWithTags(any(), any(), any())).thenReturn(mock(Counter.class));
-        return new CachingSecretsSupplier(Map.of(STORE, new SecretStore(secretName, accessor, configuration)), JSON, pluginMetrics);
+        return new CachingSecretsSupplier(Map.of(STORE, new SecretStore(secretName, accessor, configuration)), JSON);
     }
 
     private String versionState(final String versionName) throws Exception {
@@ -105,9 +100,9 @@ class GcpSecretManagerEmulatorIT {
     }
 
     @Test
-    void accessLatest_of_missing_secret_reports_NOT_FOUND() {
+    void read_of_missing_secret_reports_NOT_FOUND() {
         final SecretStoreException exception = assertThrows(SecretStoreException.class,
-                () -> accessor.accessLatest("projects/" + PROJECT + "/secrets/does-not-exist-" + UUID.randomUUID()));
+                () -> accessor.read("projects/" + PROJECT + "/secrets/does-not-exist-" + UUID.randomUUID()));
 
         assertThat(exception.getReason(), equalTo(SecretStoreException.Reason.NOT_FOUND));
     }

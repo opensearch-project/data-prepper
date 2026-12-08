@@ -51,11 +51,4 @@ public class SecretStoreConfiguration {
     public boolean isSkipValidationOnStart() {
         return skipValidationOnStart;
     }
-
-    /**
-     * @return true if the version replaced by a write-back should be destroyed
-     */
-    public boolean isDestroyReplacedVersion() {
-        return false;
-    }
 }

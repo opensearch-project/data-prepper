@@ -16,33 +16,23 @@ package org.opensearch.dataprepper.plugins.secrets;
  */
 public interface SecretStoreAccessor {
     /**
-     * Reads the latest version of a secret.
+     * Reads the current value of a secret.
      *
      * @param secretName the cloud resource name of the secret
-     * @return the latest version
+     * @return the current value
      */
-    SecretVersion accessLatest(String secretName);
+    SecretValue read(String secretName);
 
     /**
-     * Adds a new version of a secret.
+     * Replaces the value of a secret. The secret store decides how, for example by writing in place or by adding
+     * a new version.
      *
-     * @param secretName the cloud resource name of the secret
-     * @param payload    the new secret value
-     * @return the name of the new version
+     * @param secretName       the cloud resource name of the secret
+     * @param payload          the new secret value
+     * @param previousMetadata the {@link SecretValue#getMetadata() metadata} of the value being replaced
+     * @return the metadata of the new value
      */
-    String addVersion(String secretName, byte[] payload);
-
-    /**
-     * @return true if {@link #destroyVersion(String)} is supported by this secret store
-     */
-    boolean supportsVersionDestroy();
-
-    /**
-     * Permanently destroys one version of a secret.
-     *
-     * @param versionName the name of the version to destroy
-     */
-    void destroyVersion(String versionName);
+    Object update(String secretName, byte[] payload, Object previousMetadata);
 
     /**
      * Releases any resources held by this accessor.

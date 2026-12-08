@@ -42,7 +42,6 @@ class SecretStoreConfigurationTest {
         assertThat(objectUnderTest.getRefreshInterval(), equalTo(Duration.ofHours(1)));
         assertThat(objectUnderTest.isDisableRefresh(), is(false));
         assertThat(objectUnderTest.isSkipValidationOnStart(), is(false));
-        assertThat(objectUnderTest.isDestroyReplacedVersion(), is(false));
         assertThat(VALIDATOR.validate(objectUnderTest).isEmpty(), is(true));
     }
 
