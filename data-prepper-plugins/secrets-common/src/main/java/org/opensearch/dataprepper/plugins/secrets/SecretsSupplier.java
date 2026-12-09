@@ -5,10 +5,14 @@
  * The OpenSearch Contributors require contributions made to
  * this file be licensed under the Apache-2.0 license or a
  * compatible open source license.
+ *
  */
 
-package org.opensearch.dataprepper.plugins.aws;
+package org.opensearch.dataprepper.plugins.secrets;
 
+/**
+ * Supplies secret values to the plugin configuration translators.
+ */
 public interface SecretsSupplier {
     Object retrieveValue(String secretId, String key);
 
@@ -23,7 +27,7 @@ public interface SecretsSupplier {
      * @param secretId      The id of the secret to be updated
      * @param keyToUpdate   The key of the secret to be updated
      * @param newValueToSet The value of the secret to be updated
-     * @return The version id of the secret after the update
+     * @return An identifier of the secret after the update, such as its version id, or null
      */
     String updateValue(String secretId, String keyToUpdate, Object newValueToSet);
 
@@ -33,7 +37,7 @@ public interface SecretsSupplier {
      *
      * @param secretId      The id of the secret to be updated
      * @param newValueToSet The value of the secret to be updated
-     * @return The version id of the secret after the update
+     * @return An identifier of the secret after the update, such as its version id, or null
      */
     String updateValue(String secretId, Object newValueToSet);
 }
