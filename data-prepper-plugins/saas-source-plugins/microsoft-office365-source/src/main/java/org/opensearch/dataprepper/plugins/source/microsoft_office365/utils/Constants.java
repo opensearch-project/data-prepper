@@ -15,11 +15,13 @@ package org.opensearch.dataprepper.plugins.source.microsoft_office365.utils;
  */
 public class Constants {
     public static final String PLUGIN_NAME = "microsoft_office365";
+    public static final String MESSAGE_TRACE = "MessageTrace";
     public static final String[] CONTENT_TYPES = {
             "Audit.AzureActiveDirectory",
             "Audit.Exchange",
             "Audit.SharePoint",
             "Audit.General",
-            "DLP.All"
+            "DLP.All",
+            MESSAGE_TRACE
     };
 }
