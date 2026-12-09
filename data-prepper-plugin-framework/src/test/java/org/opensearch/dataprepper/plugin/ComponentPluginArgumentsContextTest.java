@@ -12,6 +12,7 @@ import org.opensearch.dataprepper.model.plugin.InvalidPluginDefinitionException;
 import org.opensearch.dataprepper.model.plugin.PluginConfigObservable;
 import org.opensearch.dataprepper.model.plugin.PluginFactory;
 import org.opensearch.dataprepper.model.sink.SinkContext;
+import org.opensearch.dataprepper.model.source.CompletenessDelivery;
 import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -21,6 +22,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.BeanFactory;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -318,11 +320,11 @@ class ComponentPluginArgumentsContextTest {
             assertThat(arguments[0], instanceOf(DefaultSourceCompletenessFactory.class));
 
             final SourceCompletenessFactory factory = (SourceCompletenessFactory) arguments[0];
-            factory.create(java.time.Duration.ofSeconds(10));
+            factory.create(Duration.ofSeconds(10), CompletenessDelivery.ACKNOWLEDGED);
         }
 
         // Now verify the gauges were registered when create() was called
-        verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.ACKNOWLEDGED_FRESHNESS_LAG), any(), any());
+        verify(pluginMetrics).gauge(eq("acknowledgedFreshnessLag"), any(), any());
         verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.REPORTING_PARTITIONS), any(), any());
     }
 

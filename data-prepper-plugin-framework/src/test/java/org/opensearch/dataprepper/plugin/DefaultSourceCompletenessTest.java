@@ -16,6 +16,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
+import org.opensearch.dataprepper.model.source.CompletenessDelivery;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -50,22 +51,32 @@ class DefaultSourceCompletenessTest {
     void setUp() {
         lenient().when(clock.instant()).thenReturn(NOW);
         lenient().when(clock.millis()).thenReturn(NOW.toEpochMilli());
-        objectUnderTest = new DefaultSourceCompleteness(pluginMetrics, POLL_INTERVAL, clock, STALENESS_MULTIPLIER);
+        objectUnderTest = new DefaultSourceCompleteness(pluginMetrics, POLL_INTERVAL, CompletenessDelivery.ACKNOWLEDGED,
+                clock, STALENESS_MULTIPLIER);
     }
 
     @Test
     void constructor_registers_all_four_gauges_on_the_plugin_metrics() {
-        verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.ACKNOWLEDGED_FRESHNESS_LAG), eq(objectUnderTest), any());
-        verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.ACKNOWLEDGED_COMPLETE_UP_TO), eq(objectUnderTest), any());
+        verify(pluginMetrics).gauge(eq("acknowledgedFreshnessLag"), eq(objectUnderTest), any());
+        verify(pluginMetrics).gauge(eq("acknowledgedCompleteUpTo"), eq(objectUnderTest), any());
         verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.REPORTING_PARTITIONS), eq(objectUnderTest), any());
         verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.STALE_PARTITIONS), eq(objectUnderTest), any());
     }
 
     @Test
-    void no_reporting_partitions_means_empty_completeUpTo_and_zero_lag() {
+    void buffered_delivery_registers_buffered_metric_names() {
+        final DefaultSourceCompleteness buffered = new DefaultSourceCompleteness(
+                pluginMetrics, POLL_INTERVAL, CompletenessDelivery.BUFFERED, clock, STALENESS_MULTIPLIER);
+
+        verify(pluginMetrics).gauge(eq("bufferedFreshnessLag"), eq(buffered), any());
+        verify(pluginMetrics).gauge(eq("bufferedCompleteUpTo"), eq(buffered), any());
+    }
+
+    @Test
+    void no_reporting_partitions_means_empty_completeUpTo_and_NaN_gauges() {
         assertThat(objectUnderTest.completeUpTo(), equalTo(Optional.empty()));
-        assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(0.0));
-        assertThat(objectUnderTest.completeUpToEpochMillis(), equalTo(0.0));
+        assertThat(Double.isNaN(objectUnderTest.freshnessLagSeconds()), equalTo(true));
+        assertThat(Double.isNaN(objectUnderTest.completeUpToEpochMillis()), equalTo(true));
         assertThat(gaugeValue(DefaultSourceCompleteness.REPORTING_PARTITIONS), equalTo(0.0));
     }
 
@@ -218,25 +229,6 @@ class DefaultSourceCompletenessTest {
         assertThat(objectUnderTest.stalePartitionCount(), equalTo(0.0));
         // Lag = now - completeUpTo = 0 (caught up)
         assertThat(objectUnderTest.freshnessLagSeconds(), equalTo(0.0));
-    }
-
-    @Test
-    void zero_poll_interval_disables_staleness_detection() {
-        // This test verifies internal behavior when Duration.ZERO is passed directly to the constructor.
-        // In normal usage, the factory rejects Duration.ZERO with IllegalArgumentException.
-        // This internal behavior exists so if future code paths need to disable staleness,
-        // the class can handle it gracefully.
-        final Clock zeroPollClock = Clock.systemUTC();
-        final DefaultSourceCompleteness noStalenessInstance =
-                new DefaultSourceCompleteness(pluginMetrics, Duration.ZERO, zeroPollClock, STALENESS_MULTIPLIER);
-
-        final Instant baseTime = Instant.now();
-        noStalenessInstance.update("orders-0", baseTime.minusSeconds(5));
-
-        // isStale always returns false when poll interval is zero
-        assertThat(noStalenessInstance.stalePartitionCount(), equalTo(0.0));
-        // Lag reflects actual position - will be approximately 5 seconds
-        assertThat(noStalenessInstance.freshnessLagSeconds() >= 5.0, equalTo(true));
     }
 
     @Test

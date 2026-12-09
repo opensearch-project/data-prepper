@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.Set;
@@ -265,9 +266,9 @@ public class KafkaTopicConsumerMetrics {
      * @param partition the partition number
      * @return Optional containing the lag value, or empty if not tracked
      */
-    public java.util.Optional<Double> getPartitionLag(final int partition) {
+    public Optional<Double> getPartitionLag(final int partition) {
         final Double lag = perPartitionLag.get(String.valueOf(partition));
-        return java.util.Optional.ofNullable(lag);
+        return Optional.ofNullable(lag);
     }
 
     public void recordTimeBetweenPolls() {

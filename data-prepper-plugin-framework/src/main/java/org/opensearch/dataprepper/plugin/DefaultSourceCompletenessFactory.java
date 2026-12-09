@@ -10,6 +10,7 @@
 package org.opensearch.dataprepper.plugin;
 
 import org.opensearch.dataprepper.metrics.PluginMetrics;
+import org.opensearch.dataprepper.model.source.CompletenessDelivery;
 import org.opensearch.dataprepper.model.source.SourceCompleteness;
 import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 
@@ -38,19 +39,21 @@ public class DefaultSourceCompletenessFactory implements SourceCompletenessFacto
      * Creates a {@link SourceCompleteness} tracker for this source.
      * <p>
      * This method is memoized: the first call creates the tracker with the given
-     * poll interval, and subsequent calls return the same instance (ignoring
-     * the poll interval argument). This ensures metrics are registered only once.
+     * poll interval and delivery, and subsequent calls return the same instance (ignoring
+     * the arguments). This ensures metrics are registered only once.
      *
      * @param expectedPollInterval the expected interval between poll loops; used for
      *                             staleness detection. Must be positive (zero and negative
      *                             values are rejected). Sources without a natural poll
      *                             interval should use a conservative default (e.g., 5 minutes).
+     * @param delivery             the delivery guarantee behind the reported times
      * @return a SourceCompleteness instance configured for this source
      * @throws IllegalArgumentException if expectedPollInterval is zero or negative
      */
     @Override
-    public SourceCompleteness create(final Duration expectedPollInterval) {
+    public SourceCompleteness create(final Duration expectedPollInterval, final CompletenessDelivery delivery) {
         Objects.requireNonNull(expectedPollInterval, "expectedPollInterval must not be null");
+        Objects.requireNonNull(delivery, "delivery must not be null");
         if (expectedPollInterval.isZero() || expectedPollInterval.isNegative()) {
             throw new IllegalArgumentException(
                     "expectedPollInterval must be positive, got: " + expectedPollInterval +
@@ -62,7 +65,7 @@ public class DefaultSourceCompletenessFactory implements SourceCompletenessFacto
             synchronized (this) {
                 result = cached.get();
                 if (result == null) {
-                    result = new DefaultSourceCompleteness(pluginMetrics, expectedPollInterval);
+                    result = new DefaultSourceCompleteness(pluginMetrics, expectedPollInterval, delivery);
                     cached.set(result);
                 }
             }

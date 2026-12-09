@@ -12,31 +12,30 @@ package org.opensearch.dataprepper.model.source;
 import java.time.Duration;
 
 /**
- * Factory for creating {@link SourceCompleteness} instances. Sources inject this factory
- * and call {@link #create(Duration)} with their expected poll interval to get a tracker
- * configured for their polling behavior.
+ * Factory for creating {@link SourceCompleteness} instances. Sources inject this factory and call
+ * {@link #create(Duration, CompletenessDelivery)} with their expected poll interval and delivery
+ * guarantee.
  * <p>
- * The factory approach allows the core framework to know the source's expected poll interval,
- * enabling staleness detection: if no update arrives within {@code stalenessMultiplier *
- * expectedPollInterval}, the partition is marked stale and freshness lag starts growing.
- * This keeps metrics clean during normal operation (healthy sources show 0 lag) while still
- * detecting stalls.
+ * The poll interval lets the framework detect stalls: a partition with no update within
+ * {@code 2 * expectedPollInterval} is counted as stale. Lag itself is always measured from the
+ * reported time.
  * <p>
  * Example usage:
  * <pre>{@code
  * public class MySource implements Source<Record<Event>> {
  *     private final SourceCompleteness completeness;
- *     
+ *
  *     public MySource(SourceCompletenessFactory completenessFactory, ...) {
- *         this.completeness = completenessFactory.create(Duration.ofSeconds(10));
+ *         this.completeness = completenessFactory.create(Duration.ofSeconds(10),
+ *                 acknowledgementsEnabled ? CompletenessDelivery.ACKNOWLEDGED : CompletenessDelivery.BUFFERED);
  *     }
- *     
+ *
  *     void pollLoop() {
- *         // ... poll data ...
- *         if (hasData) {
- *             completeness.update(partition, lastRecordTimestamp);
+ *         // ... poll and deliver data ...
+ *         if (caughtUp) {
+ *             completeness.update(partition, Instant.now());
  *         } else {
- *             completeness.markCaughtUp(partition);  // equivalent to update(partition, now)
+ *             completeness.update(partition, lastDeliveredRecordTimestamp);
  *         }
  *     }
  * }
@@ -54,8 +53,10 @@ public interface SourceCompletenessFactory {
      *                             detection. Must be positive (zero and negative values are
      *                             rejected). Sources without a natural poll interval should
      *                             use a conservative default (e.g., 5 minutes).
+     * @param delivery             the delivery guarantee behind the reported times; selects the
+     *                             metric names
      * @return a new SourceCompleteness instance configured for this source
      * @throws IllegalArgumentException if expectedPollInterval is zero or negative
      */
-    SourceCompleteness create(Duration expectedPollInterval);
+    SourceCompleteness create(Duration expectedPollInterval, CompletenessDelivery delivery);
 }

@@ -13,29 +13,30 @@ import java.time.Instant;
 
 /**
  * Lets a {@link Source} report how far it has fully delivered each partition it reads.
- * Sources obtain an instance through {@link SourceCompletenessFactory#create(java.time.Duration)},
- * providing their expected poll interval.
+ * Sources obtain an instance through {@link SourceCompletenessFactory#create(java.time.Duration, CompletenessDelivery)},
+ * providing their expected poll interval and delivery guarantee.
  * <p>
  * A source calls {@link #update(Object, Instant)} when it knows that every record from a partition
- * whose ordering time is at or before the given instant has been handed to the pipeline (written
- * to the buffer, or acknowledged when end-to-end acknowledgements are enabled). The framework
- * aggregates these per-partition values into the {@code acknowledgedFreshnessLag} gauge for the
- * source.
+ * whose ordering time is at or before the given instant has been delivered. The delivery guarantee
+ * is chosen when the tracker is created (see {@link CompletenessDelivery}): acknowledged when
+ * end-to-end acknowledgements are enabled, buffered otherwise. The framework aggregates the
+ * per-partition values into {@code <delivery>CompleteUpTo} and {@code <delivery>FreshnessLag}
+ * gauges for the source.
  * <p>
- * <b>Staleness detection:</b> The framework tracks the wall-clock time of each {@code update()}.
- * While updates arrive within {@code stalenessMultiplier * expectedPollInterval} (default 2x),
- * the partition stays at its reported {@code completeUpTo} with zero noise. If no update arrives
- * within that window, the framework marks the partition stale and {@code freshnessLag} starts
- * growing from the last-known {@code completeUpTo}.
+ * <b>Lag and staleness:</b> Lag is always measured from the reported time, so a partition that is
+ * an hour behind shows an hour of lag even while it updates regularly. Separately, the framework
+ * tracks the wall-clock time of each {@code update()}; a partition with no update within
+ * {@code 2 * expectedPollInterval} is counted as stale.
  * <p>
- * <b>Caught-up partitions:</b> When a partition has no unread data (zero lag), the source should
- * call {@code update(partition, Instant.now())} or {@link #markCaughtUp(Object)} on every poll
- * loop. This keeps the partition fresh and ensures stalls are detected if the consumer thread hangs.
+ * <b>Caught-up partitions:</b> When a partition has nothing left to read and everything read has
+ * been delivered, the source calls {@code update(partition, Instant.now())} on every poll loop.
+ * Each source defines its own caught-up rule. Because the call repeats every loop, a hung consumer
+ * stops updating and its lag grows on its own.
  * <p>
  * Sources that never call this interface are simply not included in completeness metrics. All
  * methods are cheap and thread-safe. Sources receive a {@link SourceCompletenessFactory} through
  * constructor injection (same as {@code PluginMetrics}), and call
- * {@code factory.create(expectedPollInterval)} to get their tracker.
+ * {@code factory.create(expectedPollInterval, delivery)} to get their tracker.
  * <p>
  * <b>Note:</b> This interface is experimental and may change in future releases.
  *
@@ -47,28 +48,13 @@ public interface SourceCompleteness {
      * Values older than the current value for the partition are ignored (monotonic: never moves
      * backwards). Also updates the wall-clock time for staleness detection.
      * <p>
-     * For caught-up partitions (zero lag, nothing pending), call this with {@code Instant.now()}
-     * on every poll loop to keep the partition fresh. This ensures stalls are detected if the
-     * consumer thread hangs, while keeping the metric at 0 during healthy operation.
+     * For caught-up partitions, call this with {@code Instant.now()} on every poll loop.
      *
      * @param partitionKey a stable identifier for the partition within this source; the source can
      *                     use any hashable object (e.g., {@code TopicPartition} for Kafka)
      * @param completeUpTo the ordering time up to which the partition is complete
      */
     void update(Object partitionKey, Instant completeUpTo);
-
-    /**
-     * Marks the partition as caught up with zero lag. Equivalent to calling
-     * {@code update(partitionKey, Instant.now())} but more explicit in intent.
-     * <p>
-     * Call this every poll loop for partitions with no unread data. The framework tracks this
-     * as a "fresh" partition with zero lag.
-     *
-     * @param partitionKey the partition identifier
-     */
-    default void markCaughtUp(Object partitionKey) {
-        update(partitionKey, Instant.now());
-    }
 
     /**
      * Reports that this instance no longer reads the partition, for example because it was revoked
