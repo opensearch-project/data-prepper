@@ -256,9 +256,10 @@ public class KafkaTopicConsumerMetrics {
         metricValues.remove(consumer);
     }
 
-    // Zero (not remove) a revoked partition's lag: the gauge meter stays registered, only the value resets.
+    // Remove a revoked partition's lag. The gauge meter stays registered and reads 0 for a missing entry,
+    // while getPartitionLag returns empty until the next poll reports a real value for the partition.
     public void clearPartitionLag(final int partition) {
-        perPartitionLag.put(String.valueOf(partition), 0.0);
+        perPartitionLag.remove(String.valueOf(partition));
     }
 
     /**

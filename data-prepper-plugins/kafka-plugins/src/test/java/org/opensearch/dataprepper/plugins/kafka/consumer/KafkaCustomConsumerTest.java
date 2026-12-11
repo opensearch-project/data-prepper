@@ -1152,10 +1152,13 @@ public class KafkaCustomConsumerTest {
         // Acknowledge, commit, and the partition reports the batch time and then caught up
         final Map.Entry<Collection<Record<Event>>, CheckpointState> bufferRecords = buffer.read(1000);
         bufferRecords.getKey().forEach(record -> record.getData().getEventHandle().release(true));
-        await().atMost(Duration.ofSeconds(5))
-                .until(() -> consumer.getTopicMetrics().getNumberOfPositiveAcknowledgements().count() == 1.0);
-        invokeCommitOffsets();
-        verify(completeness).update(topicPartition, Instant.ofEpochMilli(RECORD_TIMESTAMP_MILLIS));
+        // The ack callback adds the offsets after bumping the ack counter, so wait on the update itself
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            synchronized (consumer) {
+                invokeCommitOffsets();
+            }
+            verify(completeness).update(topicPartition, Instant.ofEpochMilli(RECORD_TIMESTAMP_MILLIS));
+        });
 
         consumer.reportCaughtUpPartitions();
         verify(completeness, times(2)).update(eq(topicPartition), any(Instant.class));
@@ -1199,6 +1202,24 @@ public class KafkaCustomConsumerTest {
         return Stream.of(
                 Arguments.of(new RebalanceInProgressException("Rebalance in progress")),
                 Arguments.of(new RuntimeException("Generic commit failure")));
+    }
+
+    @Test
+    public void reassigned_partition_without_a_lag_reading_is_not_marked_caught_up() throws Exception {
+        final SourceCompleteness completeness = mock(SourceCompleteness.class);
+        final TopicPartition topicPartition = new TopicPartition(TOPIC_NAME, testPartition);
+
+        consumer = createObjectUnderTestWithCompleteness(false, completenessFactoryReturning(completeness));
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        consumer.onPartitionsRevoked(List.of(topicPartition));
+        verify(topicMetrics).clearPartitionLag(testPartition);
+
+        // Reassigned before the first poll has reported lag for it
+        when(topicMetrics.getPartitionLag(testPartition)).thenReturn(Optional.empty());
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        consumer.reportCaughtUpPartitions();
+
+        verify(completeness, never()).update(any(), any());
     }
 
     @Test
