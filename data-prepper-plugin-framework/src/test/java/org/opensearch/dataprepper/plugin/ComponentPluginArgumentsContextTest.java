@@ -12,6 +12,8 @@ import org.opensearch.dataprepper.model.plugin.InvalidPluginDefinitionException;
 import org.opensearch.dataprepper.model.plugin.PluginConfigObservable;
 import org.opensearch.dataprepper.model.plugin.PluginFactory;
 import org.opensearch.dataprepper.model.sink.SinkContext;
+import org.opensearch.dataprepper.model.source.CompletenessDelivery;
+import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -20,10 +22,13 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.BeanFactory;
 
+import java.time.Duration;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 
 import static org.hamcrest.CoreMatchers.equalTo;
+import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -33,6 +38,8 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class ComponentPluginArgumentsContextTest {
@@ -282,5 +289,55 @@ class ComponentPluginArgumentsContextTest {
         }
         assertThat(arguments,
                 equalTo(new Object[] { pluginSetting, pluginMetrics }));
+    }
+
+    @Test
+    void createArguments_with_SourceCompletenessFactory_returns_DefaultSourceCompletenessFactory() {
+        // Set up experimental configuration to enable completeness metrics
+        final ExperimentalConfiguration experimentalConfiguration = mock(ExperimentalConfiguration.class);
+        when(experimentalConfiguration.isCompletenessMetricsEnabled()).thenReturn(true);
+        final ExperimentalConfigurationContainer container = mock(ExperimentalConfigurationContainer.class);
+        when(container.getExperimental()).thenReturn(experimentalConfiguration);
+
+        final Map<Class<?>, Supplier<Object>> additionalSuppliers = new HashMap<>();
+        additionalSuppliers.put(ExperimentalConfigurationContainer.class, () -> container);
+
+        final ComponentPluginArgumentsContext objectUnderTest = new ComponentPluginArgumentsContext.Builder()
+                .withPluginSetting(pluginSetting)
+                .withTypeArgumentSuppliers(additionalSuppliers)
+                .build();
+
+        final PluginMetrics pluginMetrics = mock(PluginMetrics.class);
+
+        final Object[] arguments;
+        try(final MockedStatic<PluginMetrics> pluginMetricsMockedStatic = mockStatic(PluginMetrics.class)) {
+            pluginMetricsMockedStatic.when(() -> PluginMetrics.fromPluginSetting(pluginSetting))
+                    .thenReturn(pluginMetrics);
+            arguments = objectUnderTest.createArguments(new Class[]{SourceCompletenessFactory.class});
+
+            // The factory is returned; now call create() to trigger DefaultSourceCompleteness instantiation
+            assertThat(arguments.length, equalTo(1));
+            assertThat(arguments[0], instanceOf(DefaultSourceCompletenessFactory.class));
+
+            final SourceCompletenessFactory factory = (SourceCompletenessFactory) arguments[0];
+            factory.create(Duration.ofSeconds(10), CompletenessDelivery.ACKNOWLEDGED);
+        }
+
+        // Now verify the gauges were registered when create() was called
+        verify(pluginMetrics).gauge(eq("acknowledgedFreshnessLag"), any(), any());
+        verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.REPORTING_PARTITIONS), any(), any());
+    }
+
+    @Test
+    void createArguments_with_SourceCompletenessFactory_returns_NoOpFactory_when_feature_disabled() {
+        // No experimental configuration - feature is disabled by default
+        final ComponentPluginArgumentsContext objectUnderTest = new ComponentPluginArgumentsContext.Builder()
+                .withPluginSetting(pluginSetting)
+                .build();
+
+        final Object[] arguments = objectUnderTest.createArguments(new Class[]{SourceCompletenessFactory.class});
+
+        assertThat(arguments.length, equalTo(1));
+        assertThat(arguments[0], instanceOf(NoOpSourceCompletenessFactory.class));
     }
 }

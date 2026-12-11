@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.Set;
@@ -255,9 +256,20 @@ public class KafkaTopicConsumerMetrics {
         metricValues.remove(consumer);
     }
 
-    // Zero (not remove) a revoked partition's lag: the gauge meter stays registered, only the value resets.
+    // Remove a revoked partition's lag. The gauge meter stays registered and reads 0 for a missing entry,
+    // while getPartitionLag returns empty until the next poll reports a real value for the partition.
     public void clearPartitionLag(final int partition) {
-        perPartitionLag.put(String.valueOf(partition), 0.0);
+        perPartitionLag.remove(String.valueOf(partition));
+    }
+
+    /**
+     * Gets the current lag for the specified partition.
+     * @param partition the partition number
+     * @return Optional containing the lag value, or empty if not tracked
+     */
+    public Optional<Double> getPartitionLag(final int partition) {
+        final Double lag = perPartitionLag.get(String.valueOf(partition));
+        return Optional.ofNullable(lag);
     }
 
     public void recordTimeBetweenPolls() {

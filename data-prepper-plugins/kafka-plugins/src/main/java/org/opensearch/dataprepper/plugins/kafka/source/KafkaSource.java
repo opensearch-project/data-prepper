@@ -30,6 +30,7 @@ import org.opensearch.dataprepper.model.event.Event;
 import org.opensearch.dataprepper.model.plugin.PluginConfigObservable;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.source.Source;
+import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 import org.opensearch.dataprepper.plugins.codec.CompressionOption;
 import org.opensearch.dataprepper.plugins.kafka.common.KafkaMdc;
 import org.opensearch.dataprepper.plugins.kafka.common.aws.AwsContext;
@@ -99,6 +100,18 @@ public class KafkaSource implements Source<Record<Event>> {
     private final List<KafkaCustomConsumer> allTopicConsumers;
     private final PluginConfigObservable pluginConfigObservable;
     private final AwsCredentialsSupplier awsCredentialsSupplier;
+    private final SourceCompletenessFactory sourceCompletenessFactory;
+
+    public KafkaSource(final KafkaSourceConfig sourceConfig,
+                       final PluginMetrics pluginMetrics,
+                       final AcknowledgementSetManager acknowledgementSetManager,
+                       final PipelineDescription pipelineDescription,
+                       final KafkaClusterConfigSupplier kafkaClusterConfigSupplier,
+                       final PluginConfigObservable pluginConfigObservable,
+                       final AwsCredentialsSupplier awsCredentialsSupplier) {
+        this(sourceConfig, pluginMetrics, acknowledgementSetManager, pipelineDescription,
+                kafkaClusterConfigSupplier, pluginConfigObservable, awsCredentialsSupplier, null);
+    }
 
     @DataPrepperPluginConstructor
     public KafkaSource(final KafkaSourceConfig sourceConfig,
@@ -107,7 +120,8 @@ public class KafkaSource implements Source<Record<Event>> {
                        final PipelineDescription pipelineDescription,
                        final KafkaClusterConfigSupplier kafkaClusterConfigSupplier,
                        final PluginConfigObservable pluginConfigObservable,
-                       final AwsCredentialsSupplier awsCredentialsSupplier) {
+                       final AwsCredentialsSupplier awsCredentialsSupplier,
+                       final SourceCompletenessFactory sourceCompletenessFactory) {
         this.sourceConfig = sourceConfig;
         this.pluginMetrics = pluginMetrics;
         this.acknowledgementSetManager = acknowledgementSetManager;
@@ -118,6 +132,7 @@ public class KafkaSource implements Source<Record<Event>> {
         this.allTopicConsumers = new ArrayList<>();
         this.pluginConfigObservable = pluginConfigObservable;
         this.awsCredentialsSupplier = awsCredentialsSupplier;
+        this.sourceCompletenessFactory = sourceCompletenessFactory;
         this.updateConfig(kafkaClusterConfigSupplier);
     }
 
@@ -172,7 +187,8 @@ public class KafkaSource implements Source<Record<Event>> {
                         }
                         consumer = new KafkaCustomConsumer(kafkaConsumer, shutdownInProgress, buffer, sourceConfig, topic, schemaType,
                                 acknowledgementSetManager, null, topicMetrics, PauseConsumePredicate.noPause(),
-                                CompressionOption.NONE, sourceConfig.getAcknowledgementsExpiryResetEnabled());
+                                CompressionOption.NONE, sourceConfig.getAcknowledgementsExpiryResetEnabled(),
+                                sourceCompletenessFactory);
                         allTopicConsumers.add(consumer);
 
                         executorService.submit(consumer);

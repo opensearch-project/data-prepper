@@ -13,6 +13,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 import javax.inject.Inject;
 import javax.inject.Named;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Supplier;
@@ -34,17 +35,20 @@ class ApplicationContextToTypedSuppliers {
             final EventFactory eventFactory,
             final EventKeyFactory eventKeyFactory,
             final AcknowledgementSetManager acknowledgementSetManager,
-            @Autowired(required = false) final CircuitBreaker circuitBreaker
+            @Autowired(required = false) final CircuitBreaker circuitBreaker,
+            @Autowired(required = false) final ExperimentalConfigurationContainer experimentalConfigurationContainer
     ) {
         Objects.requireNonNull(eventFactory);
         Objects.requireNonNull(acknowledgementSetManager);
 
-        typedSuppliers = Map.of(
-                EventFactory.class, () -> eventFactory,
-                EventKeyFactory.class, () -> eventKeyFactory,
-                AcknowledgementSetManager.class, () -> acknowledgementSetManager,
-                CircuitBreaker.class, () -> circuitBreaker
-        );
+        final Map<Class<?>, Supplier<Object>> suppliers = new HashMap<>();
+        suppliers.put(EventFactory.class, () -> eventFactory);
+        suppliers.put(EventKeyFactory.class, () -> eventKeyFactory);
+        suppliers.put(AcknowledgementSetManager.class, () -> acknowledgementSetManager);
+        suppliers.put(CircuitBreaker.class, () -> circuitBreaker);
+        suppliers.put(ExperimentalConfigurationContainer.class, () -> experimentalConfigurationContainer);
+
+        typedSuppliers = Map.copyOf(suppliers);
     }
 
     /**
