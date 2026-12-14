@@ -1055,6 +1055,106 @@ public class KafkaCustomConsumerTest {
         verify(kafkaConsumer, atLeastOnce()).resume(any());
     }
 
+    @Test
+    public void consumeRecords_partitionRevokedWhileBufferFull_commitsAfterPartitionIsReassigned() throws Exception {
+        final String topic = topicConfig.getName();
+        final TopicPartition topicPartition = new TopicPartition(topic, testPartition);
+        when(topicConfig.getMaxPollInterval()).thenReturn(Duration.ofMillis(600000));
+        when(sourceConfig.getAcknowledgementsEnabled()).thenReturn(true);
+        when(sourceConfig.getAcknowledgementsTimeout()).thenReturn(Duration.ofSeconds(Integer.MAX_VALUE));
+
+        final int[] writeAttempts = {0};
+        doAnswer((i) -> {
+            if (writeAttempts[0]++ == 0) {
+                throw new TimeoutException();
+            }
+            buffer.writeAll(i.getArgument(0), i.getArgument(1));
+            return null;
+        }).when(mockBuffer).writeAll(any(), anyInt());
+
+        final ConsumerRecords firstBatch = createPlainTextRecords(topic, 0L);
+        final ConsumerRecords batchAfterReassignment = createPlainTextRecords(topic, 100L);
+        final ConsumerRecords<String, Object> emptyRecords = new ConsumerRecords<>(new HashMap<>());
+        final int[] pollCount = {0};
+        doAnswer((i) -> {
+            pollCount[0]++;
+            if (pollCount[0] == 1) {
+                return firstBatch;
+            }
+            if (pollCount[0] == 2) {
+                consumer.onPartitionsRevoked(List.of(topicPartition));
+                return emptyRecords;
+            }
+            return batchAfterReassignment;
+        }).when(kafkaConsumer).poll(any(Duration.class));
+
+        consumer = createObjectUnderTestWithMockBuffer("plaintext");
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        consumer.consumeRecords();
+
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        consumer.consumeRecords();
+
+        releaseAllBufferedEvents();
+        await().atMost(Duration.ofSeconds(5))
+                .until(() -> consumer.getTopicMetrics().getNumberOfPositiveAcknowledgements().count() == 2.0);
+
+        consumer.processAcknowledgedOffsets();
+        final Map<TopicPartition, OffsetAndMetadata> offsetsToCommit = consumer.getOffsetsToCommit();
+        assertEquals(1, offsetsToCommit.size());
+        assertEquals(102L, offsetsToCommit.get(topicPartition).offset());
+    }
+
+    @Test
+    public void consumeRecords_partitionRevokedAndReassignedWhileBufferFull_commitsRecordsReadAfterReassignment() throws Exception {
+        final String topic = topicConfig.getName();
+        final TopicPartition topicPartition = new TopicPartition(topic, testPartition);
+        when(topicConfig.getMaxPollInterval()).thenReturn(Duration.ofMillis(600000));
+        when(sourceConfig.getAcknowledgementsEnabled()).thenReturn(true);
+        when(sourceConfig.getAcknowledgementsTimeout()).thenReturn(Duration.ofSeconds(Integer.MAX_VALUE));
+
+        final int[] writeAttempts = {0};
+        doAnswer((i) -> {
+            if (writeAttempts[0]++ == 0) {
+                throw new TimeoutException();
+            }
+            buffer.writeAll(i.getArgument(0), i.getArgument(1));
+            return null;
+        }).when(mockBuffer).writeAll(any(), anyInt());
+
+        final ConsumerRecords batch = createPlainTextRecords(topic, 0L);
+        final ConsumerRecords<String, Object> emptyRecords = new ConsumerRecords<>(new HashMap<>());
+        final int[] pollCount = {0};
+        doAnswer((i) -> {
+            pollCount[0]++;
+            if (pollCount[0] == 2) {
+                consumer.onPartitionsRevoked(List.of(topicPartition));
+                consumer.onPartitionsAssigned(List.of(topicPartition));
+                return emptyRecords;
+            }
+            return batch;
+        }).when(kafkaConsumer).poll(any(Duration.class));
+
+        consumer = createObjectUnderTestWithMockBuffer("plaintext");
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        consumer.consumeRecords();
+        consumer.consumeRecords();
+
+        releaseAllBufferedEvents();
+        await().atMost(Duration.ofSeconds(5))
+                .until(() -> consumer.getTopicMetrics().getNumberOfPositiveAcknowledgements().count() == 2.0);
+
+        consumer.processAcknowledgedOffsets();
+        final Map<TopicPartition, OffsetAndMetadata> offsetsToCommit = consumer.getOffsetsToCommit();
+        assertEquals(1, offsetsToCommit.size());
+        assertEquals(2L, offsetsToCommit.get(topicPartition).offset());
+    }
+
+    private void releaseAllBufferedEvents() {
+        final Collection<Record<Event>> bufferedRecords = buffer.read(1000).getKey();
+        bufferedRecords.forEach(record -> record.getData().getEventHandle().release(true));
+    }
+
     private static Stream<Arguments> provideExceptionsFromBufferWrite() {
         return Stream.of(
                 Arguments.of(new SizeOverflowException("size overflow")),
