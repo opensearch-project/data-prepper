@@ -16,6 +16,7 @@ import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.configuration.PluginModel;
 import org.opensearch.dataprepper.model.configuration.PluginSetting;
 import org.opensearch.dataprepper.model.event.Event;
+import org.opensearch.dataprepper.model.event.EventHandle;
 import org.opensearch.dataprepper.model.event.JacksonEvent;
 import org.opensearch.dataprepper.model.plugin.InvalidPluginConfigurationException;
 import org.opensearch.dataprepper.model.plugin.PluginFactory;
@@ -51,6 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -541,6 +543,42 @@ public class AggregateProcessorTest {
             verify(aggregateGroupManager).getGroupsToConclude(eq(true));
             verify(aggregateActionSynchronizer).concludeGroup(identificationKeysMap, aggregateGroup, true);
         }
+    }
+
+    @Test
+    void doExecute_with_holding_action_releases_events_skipped_by_aggregate_when() {
+        final String condition = UUID.randomUUID().toString();
+        final Event skippedEvent = mock(Event.class);
+        final EventHandle eventHandle = mock(EventHandle.class);
+        when(skippedEvent.getEventHandle()).thenReturn(eventHandle);
+        when(expressionEvaluator.isValidExpressionStatement(condition)).thenReturn(true);
+        when(expressionEvaluator.evaluateConditional(condition, skippedEvent)).thenReturn(false);
+        when(aggregateProcessorConfig.getWhenCondition()).thenReturn(condition);
+        when(aggregateAction.holdsEvents()).thenReturn(true);
+        when(aggregateGroupManager.getGroupsToConclude(eq(false))).thenReturn(Collections.emptyList());
+
+        final Collection<Record<Event>> recordsOut = createObjectUnderTest().doExecute(List.of(new Record<>(skippedEvent)));
+
+        assertThat(recordsOut.size(), equalTo(0));
+        verify(eventHandle).release(true);
+        verify(actionHandleEventsDroppedCounter).increment(1);
+    }
+
+    @Test
+    void doExecute_with_non_holding_action_leaves_events_skipped_by_aggregate_when_to_the_pipeline() {
+        final String condition = UUID.randomUUID().toString();
+        final Event skippedEvent = mock(Event.class);
+        when(expressionEvaluator.isValidExpressionStatement(condition)).thenReturn(true);
+        when(expressionEvaluator.evaluateConditional(condition, skippedEvent)).thenReturn(false);
+        when(aggregateProcessorConfig.getWhenCondition()).thenReturn(condition);
+        when(aggregateAction.holdsEvents()).thenReturn(false);
+        when(aggregateGroupManager.getGroupsToConclude(eq(false))).thenReturn(Collections.emptyList());
+
+        final Collection<Record<Event>> recordsOut = createObjectUnderTest().doExecute(List.of(new Record<>(skippedEvent)));
+
+        assertThat(recordsOut.size(), equalTo(0));
+        verify(skippedEvent, never()).getEventHandle();
+        verify(actionHandleEventsDroppedCounter).increment(1);
     }
 
     @ParameterizedTest

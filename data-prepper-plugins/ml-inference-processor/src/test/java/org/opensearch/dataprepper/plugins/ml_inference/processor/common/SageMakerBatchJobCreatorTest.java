@@ -45,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -53,9 +54,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -868,6 +874,14 @@ public class SageMakerBatchJobCreatorTest {
         return event;
     }
 
+    private Record<Event> createRandomRecord() {
+        return new Record<>(createMockEvent(UUID.randomUUID().toString(), UUID.randomUUID().toString()));
+    }
+
+    private RetryUtil.RetryResult throttledRetryResult() {
+        return new RetryUtil.RetryResult(false, new MLBatchJobException(429, UUID.randomUUID().toString()), 1);
+    }
+
     private void callPrivateProcessRemainingBatch() throws Exception {
         // Use reflection to call private method
         java.lang.reflect.Method method = SageMakerBatchJobCreator.class.getDeclaredMethod("processRemainingBatch");
@@ -916,6 +930,197 @@ public class SageMakerBatchJobCreatorTest {
             return (Record<Event>) recordField.get(retryRecord);
         } catch (Exception e) {
             throw new RuntimeException("Failed to get record from RetryRecord", e);
+        }
+    }
+
+    @Test
+    void isReadyForShutdown_with_processed_records_waiting_to_be_emitted_returns_false() {
+        processedBatchRecords.add(createRandomRecord());
+
+        assertThat(sageMakerBatchJobCreator.isReadyForShutdown(), equalTo(false));
+    }
+
+    @Test
+    void isReadyForShutdown_with_records_in_retry_queue_returns_false() {
+        final Record<Event> record = createRandomRecord();
+        batch_records.add(record);
+
+        try (MockedStatic<RetryUtil> mockedRetryUtil = mockStatic(RetryUtil.class)) {
+            mockedRetryUtil.when(() -> RetryUtil.retryWithBackoffWithResult(any(), any()))
+                    .thenReturn(throttledRetryResult());
+
+            sageMakerBatchJobCreator.checkAndProcessBatch();
+        }
+
+        assertThat(sageMakerBatchJobCreator.getRetryQueue().size(), equalTo(1));
+        assertThat(sageMakerBatchJobCreator.getRetryQueue().peek().getRecord(), sameInstance(record));
+        assertThat(sageMakerBatchJobCreator.isReadyForShutdown(), equalTo(false));
+    }
+
+    @Test
+    void checkAndProcessBatch_after_prepareForShutdown_processes_batch_below_max_size() {
+        final SageMakerBatchJobCreator creator = createCreatorWithMaxBatchSize(100);
+        final Record<Event> record = createRandomRecord();
+        creator.createMLBatchJob(Collections.singletonList(record), new ArrayList<>());
+
+        try (MockedStatic<RetryUtil> mockedRetryUtil = mockStatic(RetryUtil.class)) {
+            mockedRetryUtil.when(() -> RetryUtil.retryWithBackoffWithResult(any(), any()))
+                    .thenReturn(new RetryUtil.RetryResult(true, null, 1));
+
+            creator.prepareForShutdown();
+            creator.checkAndProcessBatch();
+        }
+
+        assertThat(creator.getBatch_records(), empty());
+        assertThat(creator.getProcessedBatchRecords(), contains(record));
+    }
+
+    @Test
+    void checkAndProcessBatch_without_prepareForShutdown_keeps_batch_below_max_size() {
+        final SageMakerBatchJobCreator creator = createCreatorWithMaxBatchSize(100);
+        final Record<Event> record = createRandomRecord();
+        creator.createMLBatchJob(Collections.singletonList(record), new ArrayList<>());
+
+        creator.checkAndProcessBatch();
+
+        assertThat(creator.getBatch_records(), contains(record));
+        assertThat(creator.getProcessedBatchRecords(), empty());
+    }
+
+    @Test
+    void checkAndProcessBatch_throttled_after_prepareForShutdown_emits_records_as_failed() {
+        final Record<Event> record = createRandomRecord();
+        batch_records.add(record);
+
+        try (MockedStatic<RetryUtil> mockedRetryUtil = mockStatic(RetryUtil.class)) {
+            mockedRetryUtil.when(() -> RetryUtil.retryWithBackoffWithResult(any(), any()))
+                    .thenReturn(throttledRetryResult());
+
+            sageMakerBatchJobCreator.prepareForShutdown();
+            sageMakerBatchJobCreator.checkAndProcessBatch();
+        }
+
+        assertThat(sageMakerBatchJobCreator.getRetryQueue(), empty());
+        assertThat(processedBatchRecords, contains(record));
+        verify(recordsFailedCounter).increment(1);
+    }
+
+    @Test
+    void checkAndProcessBatch_after_prepareForShutdown_fails_records_from_retry_queue_when_throttled_again() {
+        final Record<Event> record = createRandomRecord();
+        batch_records.add(record);
+
+        try (MockedStatic<RetryUtil> mockedRetryUtil = mockStatic(RetryUtil.class)) {
+            mockedRetryUtil.when(() -> RetryUtil.retryWithBackoffWithResult(any(), any()))
+                    .thenReturn(throttledRetryResult());
+
+            sageMakerBatchJobCreator.checkAndProcessBatch();
+            assertThat(sageMakerBatchJobCreator.getRetryQueue().size(), equalTo(1));
+
+            sageMakerBatchJobCreator.prepareForShutdown();
+            sageMakerBatchJobCreator.checkAndProcessBatch();
+        }
+
+        assertThat(sageMakerBatchJobCreator.getRetryQueue(), empty());
+        assertThat(processedBatchRecords, contains(record));
+    }
+
+    @Test
+    void isReadyForShutdown_after_records_are_emitted_returns_true() {
+        final List<Record<Event>> resultRecords = new ArrayList<>();
+        final Record<Event> record = createRandomRecord();
+        processedBatchRecords.add(record);
+
+        sageMakerBatchJobCreator.addProcessedBatchRecordsToResults(resultRecords);
+
+        assertThat(resultRecords, contains(record));
+        assertThat(sageMakerBatchJobCreator.isReadyForShutdown(), equalTo(true));
+    }
+
+    @Test
+    void checkAndProcessBatch_after_prepareForShutdown_keeps_record_added_while_draining() throws Exception {
+        final SageMakerBatchJobCreator creator = createCreatorWithMaxBatchSize(100);
+        final Record<Event> record = createRandomRecord();
+        final Record<Event> lateRecord = createRandomRecord();
+        replaceBatchRecords(creator, new RecordArrivingDuringDrainQueue(lateRecord));
+        creator.createMLBatchJob(Collections.singletonList(record), new ArrayList<>());
+
+        try (MockedStatic<RetryUtil> mockedRetryUtil = mockStatic(RetryUtil.class)) {
+            mockedRetryUtil.when(() -> RetryUtil.retryWithBackoffWithResult(any(), any()))
+                    .thenReturn(new RetryUtil.RetryResult(true, null, 1));
+
+            creator.prepareForShutdown();
+            creator.checkAndProcessBatch();
+        }
+
+        final List<Record<Event>> keptRecords = new ArrayList<>(creator.getProcessedBatchRecords());
+        keptRecords.addAll(creator.getBatch_records());
+        assertThat(keptRecords, containsInAnyOrder(record, lateRecord));
+    }
+
+    @Test
+    void shutdown_keeps_record_added_while_draining() throws Exception {
+        final SageMakerBatchJobCreator creator = createCreatorWithMaxBatchSize(100);
+        final Record<Event> record = createRandomRecord();
+        final Record<Event> lateRecord = createRandomRecord();
+        replaceBatchRecords(creator, new RecordArrivingDuringDrainQueue(lateRecord));
+        creator.createMLBatchJob(Collections.singletonList(record), new ArrayList<>());
+
+        try (MockedStatic<RetryUtil> mockedRetryUtil = mockStatic(RetryUtil.class)) {
+            mockedRetryUtil.when(() -> RetryUtil.retryWithBackoffWithResult(any(), any()))
+                    .thenReturn(new RetryUtil.RetryResult(true, null, 1));
+
+            creator.shutdown();
+        }
+
+        final List<Record<Event>> keptRecords = new ArrayList<>(creator.getProcessedBatchRecords());
+        keptRecords.addAll(creator.getBatch_records());
+        assertThat(keptRecords, containsInAnyOrder(record, lateRecord));
+    }
+
+    private void replaceBatchRecords(final SageMakerBatchJobCreator creator,
+                                     final ConcurrentLinkedQueue<Record<Event>> replacement) throws Exception {
+        final Field field = SageMakerBatchJobCreator.class.getDeclaredField("batch_records");
+        field.setAccessible(true);
+        field.set(creator, replacement);
+    }
+
+    private static class RecordArrivingDuringDrainQueue extends ConcurrentLinkedQueue<Record<Event>> {
+        private final Record<Event> lateRecord;
+        private boolean lateRecordAdded = false;
+
+        RecordArrivingDuringDrainQueue(final Record<Event> lateRecord) {
+            this.lateRecord = lateRecord;
+        }
+
+        @Override
+        public Object[] toArray() {
+            final Object[] snapshot = super.toArray();
+            addLateRecordOnce();
+            return snapshot;
+        }
+
+        @Override
+        public Record<Event> poll() {
+            final Record<Event> polled = super.poll();
+            addLateRecordOnce();
+            return polled;
+        }
+
+        private void addLateRecordOnce() {
+            if (!lateRecordAdded) {
+                lateRecordAdded = true;
+                add(lateRecord);
+            }
+        }
+    }
+
+    private SageMakerBatchJobCreator createCreatorWithMaxBatchSize(final int maxBatchSize) {
+        when(mlProcessorConfig.getMaxBatchSize()).thenReturn(maxBatchSize);
+        try (MockedStatic<S3ClientFactory> mockedS3ClientFactory = mockStatic(S3ClientFactory.class)) {
+            mockedS3ClientFactory.when(() -> S3ClientFactory.createS3Client(mlProcessorConfig, awsCredentialsSupplier))
+                    .thenReturn(s3Client);
+            return new SageMakerBatchJobCreator(mlProcessorConfig, awsCredentialsSupplier, pluginMetrics, dlqPushHandler);
         }
     }
 }
