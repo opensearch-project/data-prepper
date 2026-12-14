@@ -15,6 +15,9 @@ import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.pipeline.HeadlessPipeline;
 import org.opensearch.dataprepper.model.codec.HasByteDecoder;
 
+import java.time.Duration;
+import java.util.Optional;
+
 /**
  * Data Prepper source interface. Source acts as receiver of the events that flow
  * through the transformation pipeline.
@@ -42,6 +45,27 @@ public interface Source<T extends Record<?>> extends HasByteDecoder {
      */
     default boolean areAcknowledgementsEnabled() {
         return false;
+    }
+
+    /**
+     * Indicates if Data Prepper must validate at startup that every pipeline receiving events from this source
+     * acknowledges an event only after a sink has written it or sent it to a failure destination.
+     *
+     * @return true if the strict acknowledgement validation applies to this source
+     * @since 2.18
+     */
+    default boolean requiresStrictAcknowledgementValidation() {
+        return false;
+    }
+
+    /**
+     * Returns how long the source waits for the sinks to acknowledge the events of a request before it fails the request.
+     *
+     * @return the acknowledgement timeout, or empty if the source does not wait for acknowledgements
+     * @since 2.18
+     */
+    default Optional<Duration> getAcknowledgementTimeout() {
+        return Optional.empty();
     }
 
     /**

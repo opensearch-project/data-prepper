@@ -9,13 +9,18 @@
 
 package org.opensearch.dataprepper;
 
+import com.google.protobuf.Any;
+import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.rpc.RetryInfo;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class RetryInfoCalculator {
+
+    private static final long MINIMUM_RETRY_AFTER_SECONDS = 1;
 
     private final Duration minimumDelay;
     private final Duration maximumDelay;
@@ -53,6 +58,27 @@ public class RetryInfoCalculator {
         }
         Duration delay = nextDelay.getAndUpdate(d -> minDuration(maximumDelay, d.multipliedBy(2)));
         return createProtoResult(delay);
+    }
+
+    /**
+     * Converts the first {@link RetryInfo} in the status details to a Retry-After header value in whole seconds.
+     *
+     * @param details the details of a google.rpc.Status
+     * @return the retry delay rounded up to whole seconds, at least one second
+     */
+    public static String toRetryAfterSeconds(final List<Any> details) {
+        for (final Any detail : details) {
+            if (detail.is(RetryInfo.class)) {
+                try {
+                    final RetryInfo retryInfo = detail.unpack(RetryInfo.class);
+                    final long roundedUpSeconds = retryInfo.getRetryDelay().getSeconds() + (retryInfo.getRetryDelay().getNanos() > 0 ? 1 : 0);
+                    return Long.toString(Math.max(MINIMUM_RETRY_AFTER_SECONDS, roundedUpSeconds));
+                } catch (final InvalidProtocolBufferException e) {
+                    return Long.toString(MINIMUM_RETRY_AFTER_SECONDS);
+                }
+            }
+        }
+        return Long.toString(MINIMUM_RETRY_AFTER_SECONDS);
     }
 
 }

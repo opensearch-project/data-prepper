@@ -86,11 +86,16 @@ public class RouterCopyRecordStrategy implements RouterGetRecordStrategy {
             return record;
         }
         if (record.getData() instanceof JacksonSpan) {
-            // Not supporting acknowledgements for Span initially
             try {
                 final Span spanEvent = (Span) record.getData();
-                Span newSpanEvent = JacksonSpan.fromSpan(spanEvent);
-                return new Record<>(newSpanEvent);
+                final Span newSpanEvent = JacksonSpan.fromSpan(spanEvent);
+                final Record<Span> newRecord = new Record<>(newSpanEvent);
+                final EventHandle eventHandle = spanEvent.getEventHandle();
+                if (eventHandle instanceof InternalEventHandle && ((InternalEventHandle) eventHandle).hasAcknowledgementSet()) {
+                    ((InternalEventHandle) eventHandle).addEventHandle(newSpanEvent.getEventHandle());
+                    acquireEventReference(newRecord);
+                }
+                return newRecord;
             } catch (Exception ex) {
             }
         } else if (record.getData() instanceof Event) {

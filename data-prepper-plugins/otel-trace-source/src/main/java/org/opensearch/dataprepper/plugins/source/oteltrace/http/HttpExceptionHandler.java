@@ -1,3 +1,13 @@
+/*
+ * Copyright OpenSearch Contributors
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The OpenSearch Contributors require contributions made to
+ * this file be licensed under the Apache-2.0 license or a
+ * compatible open source license.
+ *
+ */
+
 package org.opensearch.dataprepper.plugins.source.oteltrace.http;
 
 
@@ -8,7 +18,9 @@ import org.opensearch.dataprepper.InvalidRequestExceptions;
 import org.opensearch.dataprepper.RetryInfoCalculator;
 import org.opensearch.dataprepper.exceptions.BadRequestException;
 import org.opensearch.dataprepper.exceptions.BufferWriteException;
+import org.opensearch.dataprepper.exceptions.NegativeAcknowledgementException;
 import org.opensearch.dataprepper.exceptions.RequestCancelledException;
+import org.opensearch.dataprepper.exceptions.SourceShuttingDownException;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.buffer.SizeOverflowException;
 import org.slf4j.Logger;
@@ -18,10 +30,16 @@ import com.google.protobuf.Any;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat;
 import com.google.rpc.RetryInfo;
+import com.linecorp.armeria.common.ContentTooLargeException;
+import com.linecorp.armeria.common.HttpData;
+import com.linecorp.armeria.common.HttpHeaderNames;
 import com.linecorp.armeria.common.HttpRequest;
 import com.linecorp.armeria.common.HttpResponse;
 import com.linecorp.armeria.common.HttpStatus;
 import com.linecorp.armeria.common.MediaType;
+import com.linecorp.armeria.common.ResponseHeaders;
+import com.linecorp.armeria.common.ResponseHeadersBuilder;
+import com.linecorp.armeria.server.HttpStatusException;
 import com.linecorp.armeria.server.RequestTimeoutException;
 import com.linecorp.armeria.server.ServiceRequestContext;
 import com.linecorp.armeria.server.annotation.ExceptionHandlerFunction;
@@ -56,7 +74,11 @@ public class HttpExceptionHandler implements ExceptionHandlerFunction {
     public HttpResponse handleException(final ServiceRequestContext ctx,
                                         final HttpRequest req,
                                         final Throwable e) {
-        final Throwable exceptionCause = e instanceof BufferWriteException ? e.getCause() : e;
+        Throwable exceptionCause = e;
+        while ((exceptionCause instanceof BufferWriteException || exceptionCause instanceof HttpStatusException)
+                && exceptionCause.getCause() != null) {
+            exceptionCause = exceptionCause.getCause();
+        }
         StatusHolder statusHolder = createStatus(exceptionCause);
 
         try {
@@ -65,7 +87,14 @@ public class HttpExceptionHandler implements ExceptionHandlerFunction {
                     .build();
 
             JsonFormat.Printer printer = JsonFormat.printer().usingTypeRegistry(typeRegistry);
-            return HttpResponse.of(statusHolder.getHttpStatus(), MediaType.JSON, printer.print(statusHolder.getStatus()));
+            final ResponseHeadersBuilder headersBuilder = ResponseHeaders.builder(statusHolder.getHttpStatus())
+                    .contentType(MediaType.JSON);
+            if (statusHolder.getHttpStatus() == HttpStatus.TOO_MANY_REQUESTS
+                    || statusHolder.getHttpStatus() == HttpStatus.SERVICE_UNAVAILABLE) {
+                headersBuilder.add(HttpHeaderNames.RETRY_AFTER,
+                        RetryInfoCalculator.toRetryAfterSeconds(statusHolder.getStatus().getDetailsList()));
+            }
+            return HttpResponse.of(headersBuilder.build(), HttpData.ofUtf8(printer.print(statusHolder.getStatus())));
         } catch (InvalidProtocolBufferException ipbe) {
             throw new RuntimeException(ipbe);
         }
@@ -74,10 +103,12 @@ public class HttpExceptionHandler implements ExceptionHandlerFunction {
     private StatusHolder createStatus(Throwable e) {
         if (e instanceof RequestTimeoutException || e instanceof TimeoutException) {
             requestTimeoutsCounter.increment();
-            return new StatusHolder(createStatus(e, Status.Code.RESOURCE_EXHAUSTED), createHttpStatusFromProtoBufStatus(Status.Code.RESOURCE_EXHAUSTED));
-        } else if (e instanceof SizeOverflowException) {
+            return new StatusHolder(createStatus(e, Status.Code.RESOURCE_EXHAUSTED).toBuilder()
+                    .addDetails(Any.pack(retryInfoCalculator.createRetryInfo()))
+                    .build(), HttpStatus.TOO_MANY_REQUESTS);
+        } else if (e instanceof SizeOverflowException || e instanceof ContentTooLargeException) {
             requestsTooLargeCounter.increment();
-            return new StatusHolder(createStatus(e, Status.Code.RESOURCE_EXHAUSTED), createHttpStatusFromProtoBufStatus(Status.Code.RESOURCE_EXHAUSTED));
+            return new StatusHolder(createStatus(e, Status.Code.RESOURCE_EXHAUSTED), HttpStatus.REQUEST_ENTITY_TOO_LARGE);
         } else if (e instanceof BadRequestException) {
             badRequestsCounter.increment();
             return new StatusHolder(createStatus(e, Status.Code.INVALID_ARGUMENT), createHttpStatusFromProtoBufStatus(Status.Code.INVALID_ARGUMENT));
@@ -89,6 +120,10 @@ public class HttpExceptionHandler implements ExceptionHandlerFunction {
             badRequestsCounter.increment();
             return new StatusHolder(createStatus(Status.Code.INVALID_ARGUMENT, InvalidRequestExceptions.COMPRESSED_FRAME_MESSAGE),
                     createHttpStatusFromProtoBufStatus(Status.Code.INVALID_ARGUMENT));
+        } else if (e instanceof NegativeAcknowledgementException) {
+            return new StatusHolder(createRetryableStatus(e), HttpStatus.TOO_MANY_REQUESTS);
+        } else if (e instanceof SourceShuttingDownException) {
+            return new StatusHolder(createRetryableStatus(e), HttpStatus.SERVICE_UNAVAILABLE);
         } else if (e instanceof RequestCancelledException) {
             requestTimeoutsCounter.increment();
             return new StatusHolder(createStatus(e, Status.Code.CANCELLED), createHttpStatusFromProtoBufStatus(Status.Code.CANCELLED));
@@ -100,13 +135,17 @@ public class HttpExceptionHandler implements ExceptionHandlerFunction {
     }
 
     private HttpStatus createHttpStatusFromProtoBufStatus(Status.Code status) {
-        if (status == Status.Code.RESOURCE_EXHAUSTED) {
-            return HttpStatus.INSUFFICIENT_STORAGE;
-        } else if (status == Status.Code.INVALID_ARGUMENT) {
+        if (status == Status.Code.INVALID_ARGUMENT) {
             return HttpStatus.BAD_REQUEST;
         } else {
             return HttpStatus.INTERNAL_SERVER_ERROR;
         }
+    }
+
+    private com.google.rpc.Status createRetryableStatus(final Throwable e) {
+        return createStatus(e, Status.Code.UNAVAILABLE).toBuilder()
+                .addDetails(Any.pack(retryInfoCalculator.createRetryInfo()))
+                .build();
     }
 
     private com.google.rpc.Status createStatus(final Throwable e, final Status.Code code) {
@@ -120,9 +159,6 @@ public class HttpExceptionHandler implements ExceptionHandlerFunction {
         com.google.rpc.Status.Builder builder = com.google.rpc.Status.newBuilder()
                 .setCode(code.value())
                 .setMessage(message);
-        if (code == Status.Code.RESOURCE_EXHAUSTED) {
-            builder.addDetails(Any.pack(retryInfoCalculator.createRetryInfo()));
-        }
         return builder.build();
     }
 

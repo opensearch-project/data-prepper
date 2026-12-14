@@ -355,8 +355,10 @@ public class BulkIngester implements Ingester {
 
             final String eventAction = eventActionResolver.resolveAction(event, indexName);
             if (!eventActionResolver.isValidAction(eventAction)) {
+                final String errorMessage = String.format("Unknown action %s", eventAction);
                 LOG.error("Unknown action {}, skipping the event", eventAction);
                 invalidActionErrorsCounter.increment();
+                logFailureForDlqObjects(failurePipeline, List.of(createDlqObjectFromEvent(event, indexName, errorMessage)), null);
                 continue;
             }
 
@@ -579,6 +581,8 @@ public class BulkIngester implements Ingester {
                         .with("index", ((FailedDlqData) dlqObject.getFailedData()).getIndex())
                         .with("indexId", ((FailedDlqData) dlqObject.getFailedData()).getIndexId());
                 records.add(new Record<>(event));
+            } else {
+                dlqObject.releaseEventHandle(false);
             }
         }
         failurePipeline.sendEvents(records);

@@ -42,6 +42,7 @@ import org.opensearch.dataprepper.model.plugin.PluginConfigObservable;
 import org.opensearch.dataprepper.model.plugin.PluginFactory;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.sink.SinkContext;
+import org.opensearch.dataprepper.plugins.sink.opensearch.configuration.PullIndexingConfig;
 import org.opensearch.dataprepper.plugins.sink.opensearch.configuration.OpenSearchSinkConfig;
 import org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexConfiguration;
 import org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexManager;
@@ -52,6 +53,7 @@ import org.opensearch.dataprepper.plugins.sink.opensearch.index.TemplateStrategy
 import org.opensearch.dataprepper.plugins.sink.opensearch.index.TemplateType;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -226,6 +228,46 @@ public class OpenSearchSinkTest {
             objectUnderTest.initialize();
         }
         verify(pluginConfigObservable, times(2)).addPluginConfigObserver(any());
+    }
+
+    @Test
+    void handlesFailedEvents_without_pull_indexing_returns_true() throws IOException {
+        final OpenSearchSink objectUnderTest = createObjectUnderTest();
+
+        assertThat(objectUnderTest.handlesFailedEvents(), equalTo(true));
+    }
+
+    @Test
+    void handlesFailedEvents_with_pull_indexing_returns_false() throws IOException {
+        when(openSearchSinkConfig.getPullIndexing()).thenReturn(mock(PullIndexingConfig.class));
+        final OpenSearchSink objectUnderTest = createObjectUnderTest();
+
+        assertThat(objectUnderTest.handlesFailedEvents(), equalTo(false));
+    }
+
+    @Test
+    void handlesFailedEvents_with_tsdb_index_type_returns_false() throws IOException {
+        when(indexConfiguration.getIndexType()).thenReturn(IndexType.TSDB);
+        final OpenSearchSink objectUnderTest = createObjectUnderTest();
+
+        assertThat(objectUnderTest.handlesFailedEvents(), equalTo(false));
+    }
+
+    @Test
+    void getMaximumFlushDelay_returns_flush_timeout() throws IOException {
+        final long flushTimeout = 30_000L;
+        when(indexConfiguration.getFlushTimeout()).thenReturn(flushTimeout);
+        final OpenSearchSink objectUnderTest = createObjectUnderTest();
+
+        assertThat(objectUnderTest.getMaximumFlushDelay(), equalTo(Optional.of(Duration.ofMillis(flushTimeout))));
+    }
+
+    @Test
+    void getMaximumFlushDelay_with_disabled_flush_timeout_returns_empty() throws IOException {
+        when(indexConfiguration.getFlushTimeout()).thenReturn(-1L);
+        final OpenSearchSink objectUnderTest = createObjectUnderTest();
+
+        assertThat(objectUnderTest.getMaximumFlushDelay(), equalTo(Optional.empty()));
     }
 
     @Test

@@ -18,6 +18,7 @@ import static org.opensearch.dataprepper.plugins.source.otelmetrics.OTelMetricsS
 import static org.opensearch.dataprepper.plugins.source.otelmetrics.OTelMetricsSourceConfig.DEFAULT_REQUEST_TIMEOUT_MS;
 
 import java.time.Duration;
+import java.util.concurrent.TimeoutException;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,7 +30,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.dataprepper.armeria.authentication.GrpcAuthenticationProvider;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.buffer.Buffer;
-import org.opensearch.dataprepper.model.buffer.SizeOverflowException;
 import org.opensearch.dataprepper.model.configuration.PipelineDescription;
 import org.opensearch.dataprepper.model.configuration.PluginSetting;
 import org.opensearch.dataprepper.model.metric.Metric;
@@ -78,7 +78,7 @@ class OTelMetricsSource_RetryInfoTest {
     @BeforeEach
     void beforeEach() throws Exception {
         lenient().when(authenticationProvider.getHttpAuthenticationService()).thenCallRealMethod();
-        Mockito.lenient().doThrow(SizeOverflowException.class).when(buffer).writeAll(any(), anyInt());
+        Mockito.lenient().doThrow(TimeoutException.class).when(buffer).writeAll(any(), anyInt());
 
         when(oTelMetricsSourceConfig.getPort()).thenReturn(DEFAULT_PORT);
         when(oTelMetricsSourceConfig.isSsl()).thenReturn(false);
