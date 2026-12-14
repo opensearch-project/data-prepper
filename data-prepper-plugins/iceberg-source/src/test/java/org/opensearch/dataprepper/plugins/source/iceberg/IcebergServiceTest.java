@@ -16,6 +16,7 @@ import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
@@ -30,6 +31,9 @@ import org.opensearch.dataprepper.model.source.coordinator.enhanced.EnhancedSour
 
 import org.opensearch.dataprepper.plugins.source.iceberg.shuffle.ShuffleConfig;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
@@ -37,6 +41,7 @@ import java.util.Map;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -158,6 +163,30 @@ class IcebergServiceTest {
             assertThat(captured.get(0), equalTo(sharedCatalog));
             assertThat(captured.get(1), equalTo(tableBCatalog));
         }
+    }
+
+    @Test
+    void constructor_keeps_existing_shuffle_output(@TempDir final Path tempDir) throws IOException {
+        final ShuffleConfig shuffleConfig = mock(ShuffleConfig.class);
+        when(shuffleConfig.getServerPort()).thenReturn(4995);
+        when(shuffleConfig.getStoragePath()).thenReturn(tempDir.toString());
+        when(sourceConfig.getShuffleConfig()).thenReturn(shuffleConfig);
+
+        // Shuffle output of a snapshot that was in flight when the process
+        // stopped. The coordination store still holds its COMPLETED
+        // SHUFFLE_WRITE partitions, so the files must survive startup.
+        final Path snapshotDir = tempDir.resolve("4995").resolve("2652629084264370645");
+        Files.createDirectories(snapshotDir);
+        final Path dataFile = snapshotDir.resolve("shuffle-abc123.data");
+        final Path indexFile = snapshotDir.resolve("shuffle-abc123.index");
+        Files.writeString(dataFile, "events");
+        Files.writeString(indexFile, "index");
+
+        new IcebergService(sourceCoordinator, sourceConfig,
+                pluginMetrics, acknowledgementSetManager, eventFactory);
+
+        assertTrue(Files.exists(dataFile));
+        assertTrue(Files.exists(indexFile));
     }
 
     private TableConfig createTableConfig(final String tableName, final Map<String, String> catalogProps) {
