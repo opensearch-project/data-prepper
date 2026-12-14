@@ -49,15 +49,23 @@ public class RetryInfoCalculator {
     }
 
     public RetryInfo createRetryInfo() {
+        return createProtoResult(nextDelay());
+    }
+
+    /**
+     * Returns the next backoff delay and advances the backoff state.
+     *
+     * @return the delay a client should wait before retrying
+     */
+    public Duration nextDelay() {
         Instant now = Instant.now();
         // Is the last time we got called longer ago than the next delay?
         if (lastTimeCalled.getAndSet(now).isBefore(now.minus(nextDelay.get()))) {
             // Use minimum delay and reset the saved delay
             nextDelay.set(minimumDelay);
-            return createProtoResult(minimumDelay);
+            return minimumDelay;
         }
-        Duration delay = nextDelay.getAndUpdate(d -> minDuration(maximumDelay, d.multipliedBy(2)));
-        return createProtoResult(delay);
+        return nextDelay.getAndUpdate(d -> minDuration(maximumDelay, d.multipliedBy(2)));
     }
 
     /**
@@ -71,14 +79,24 @@ public class RetryInfoCalculator {
             if (detail.is(RetryInfo.class)) {
                 try {
                     final RetryInfo retryInfo = detail.unpack(RetryInfo.class);
-                    final long roundedUpSeconds = retryInfo.getRetryDelay().getSeconds() + (retryInfo.getRetryDelay().getNanos() > 0 ? 1 : 0);
-                    return Long.toString(Math.max(MINIMUM_RETRY_AFTER_SECONDS, roundedUpSeconds));
+                    return retryAfterSecondsFromDelay(Duration.ofSeconds(retryInfo.getRetryDelay().getSeconds(), retryInfo.getRetryDelay().getNanos()));
                 } catch (final InvalidProtocolBufferException e) {
                     return Long.toString(MINIMUM_RETRY_AFTER_SECONDS);
                 }
             }
         }
         return Long.toString(MINIMUM_RETRY_AFTER_SECONDS);
+    }
+
+    /**
+     * Converts a retry delay to a Retry-After header value in whole seconds.
+     *
+     * @param delay the retry delay
+     * @return the delay rounded up to whole seconds, at least one second
+     */
+    public static String retryAfterSecondsFromDelay(final Duration delay) {
+        final long roundedUpSeconds = delay.getSeconds() + (delay.getNano() > 0 ? 1 : 0);
+        return Long.toString(Math.max(MINIMUM_RETRY_AFTER_SECONDS, roundedUpSeconds));
     }
 
 }

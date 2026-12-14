@@ -90,10 +90,11 @@ public class RequestAcknowledgementHandler {
     public PendingRequestAcknowledgement create(final ServiceRequestContext requestContext,
                                                 final Collection<? extends Record<?>> records) {
         pendingRequests.incrementAndGet();
-        if (shuttingDown) {
+        try {
+            rejectIfShuttingDown();
+        } catch (final SourceShuttingDownException e) {
             decrementPendingRequests();
-            requestsRejectedShuttingDownCounter.increment();
-            throw new SourceShuttingDownException(SHUTTING_DOWN_MESSAGE);
+            throw e;
         }
         requestContext.log().whenComplete().thenRun(this::decrementPendingRequests);
 
@@ -144,12 +145,33 @@ public class RequestAcknowledgementHandler {
     }
 
     /**
+     * Returns the number of requests whose response has not been sent yet.
+     *
+     * @return the number of pending requests
+     */
+    public int getPendingRequests() {
+        return pendingRequests.get();
+    }
+
+    /**
      * Returns how long a request waits for its events to be acknowledged.
      *
      * @return the request timeout used as the acknowledgement set expiry
      */
     public Duration getRequestTimeout() {
         return requestTimeout;
+    }
+
+    /**
+     * Rejects the request if the source is shutting down.
+     *
+     * @throws SourceShuttingDownException if the source is shutting down
+     */
+    public void rejectIfShuttingDown() {
+        if (shuttingDown) {
+            requestsRejectedShuttingDownCounter.increment();
+            throw new SourceShuttingDownException(SHUTTING_DOWN_MESSAGE);
+        }
     }
 
     /**
