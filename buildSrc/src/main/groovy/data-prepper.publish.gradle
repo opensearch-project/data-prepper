@@ -17,7 +17,7 @@ afterEvaluate {
     project.publishing {
         repositories {
             maven {
-                url "file://${mavenPublicationRootFile.absolutePath}"
+                url = "file://${mavenPublicationRootFile.absolutePath}"
             }
             maven {
                 name = 'snapshots'

@@ -17,7 +17,7 @@ configurations.all {
     exclude group: 'io.pebbletemplates', module: 'pebble'
 }
 
-group 'org.opensearch.dataprepper.test.performance'
+group = 'org.opensearch.dataprepper.test.performance'
 
 dependencies {
     gatlingImplementation 'software.amazon.awssdk:auth:2.45.1'
