@@ -71,6 +71,7 @@ subprojects {
     spotless {
         java {
             targetExclude 'build/generated-src/antlr/**'
+            targetExclude 'build/generated/source/proto/**'
             // TODO: enrich format rules
             removeUnusedImports()
         }
@@ -78,7 +79,7 @@ subprojects {
     dependencies {
         implementation platform('com.fasterxml.jackson:jackson-bom:2.21.0')
         implementation platform('org.eclipse.jetty:jetty-bom:9.4.53.v20231009')
-        implementation platform('io.micrometer:micrometer-bom:1.10.5')
+        implementation platform('io.micrometer:micrometer-bom:1.18.0')
         implementation libs.guava.core
         implementation libs.slf4j.api
         testImplementation testLibs.bundles.junit
@@ -285,7 +286,7 @@ subprojects {
 
 configure(subprojects.findAll {it.name != 'data-prepper-api'}) {
     dependencies {
-        implementation platform('software.amazon.awssdk:bom:2.39.0')
+        implementation platform('software.amazon.awssdk:bom:2.53.0')
         implementation 'jakarta.validation:jakarta.validation-api:3.0.2'
     }
 }

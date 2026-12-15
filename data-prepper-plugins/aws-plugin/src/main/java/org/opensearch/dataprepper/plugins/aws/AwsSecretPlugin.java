@@ -19,6 +19,7 @@ import org.opensearch.dataprepper.model.plugin.ExtensionPlugin;
 import org.opensearch.dataprepper.model.plugin.ExtensionPoints;
 import org.opensearch.dataprepper.model.plugin.PluginConfigPublisher;
 import org.opensearch.dataprepper.model.plugin.PluginConfigValueTranslator;
+import org.opensearch.dataprepper.plugins.secrets.SecretsSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

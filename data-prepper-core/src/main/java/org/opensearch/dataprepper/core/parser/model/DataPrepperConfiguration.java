@@ -61,12 +61,14 @@ public class DataPrepperConfiguration implements ExtensionsConfiguration, EventC
     private List<MetricTagFilter> metricTagFilters = new LinkedList<>();
     private List<String> disabledMetrics = new LinkedList<>();
     private EmfConfig emf = new EmfConfig();
+    private OtlpMetricsConfig otlpMetricsConfig = new OtlpMetricsConfig();
     private PeerForwarderConfiguration peerForwarderConfiguration;
     private Duration processorShutdownTimeout;
     private Duration sinkShutdownTimeout;
     private ExperimentalConfiguration experimental;
     private PipelineExtensions pipelineExtensions;
     private String failurePipelineName = DEFAULT_FAILURE_PIPELINE_NAME;
+    private AcknowledgementsConfig acknowledgementsConfig = AcknowledgementsConfig.defaultConfiguration();
 
     public static final DataPrepperConfiguration DEFAULT_CONFIG = new DataPrepperConfiguration();
 
@@ -100,6 +102,8 @@ public class DataPrepperConfiguration implements ExtensionsConfiguration, EventC
             final List<String> disabledMetrics,
             @JsonProperty("emf_metrics")
             final EmfConfig emf,
+            @JsonProperty("otlp_metrics")
+            final OtlpMetricsConfig otlpMetricsConfig,
             @JsonProperty("peer_forwarder") final PeerForwarderConfiguration peerForwarderConfiguration,
             @JsonProperty("processor_shutdown_timeout")
             @JsonAlias("processorShutdownTimeout")
@@ -112,6 +116,7 @@ public class DataPrepperConfiguration implements ExtensionsConfiguration, EventC
             @JsonProperty("pipeline_shutdown") final PipelineShutdownOption pipelineShutdown,
             @JsonProperty("event") final EventConfiguration eventConfiguration,
             @JsonProperty("experimental") final ExperimentalConfiguration experimental,
+            @JsonProperty("acknowledgements") final AcknowledgementsConfig acknowledgementsConfig,
             @JsonProperty("extensions")
             @JsonInclude(JsonInclude.Include.NON_NULL)
             @JsonSetter(nulls = Nulls.SKIP)
@@ -134,6 +139,7 @@ public class DataPrepperConfiguration implements ExtensionsConfiguration, EventC
         this.peerForwarderConfiguration = peerForwarderConfiguration;
         this.disabledMetrics = disabledMetrics;
         this.emf = emf != null ? emf : new EmfConfig();
+        this.otlpMetricsConfig = otlpMetricsConfig != null ? otlpMetricsConfig : new OtlpMetricsConfig();
 
         this.processorShutdownTimeout = processorShutdownTimeout != null ? processorShutdownTimeout : DEFAULT_SHUTDOWN_DURATION;
         if (this.processorShutdownTimeout.isNegative()) {
@@ -145,6 +151,8 @@ public class DataPrepperConfiguration implements ExtensionsConfiguration, EventC
             throw new IllegalArgumentException("sinkShutdownTimeout must be non-negative.");
         }
         this.experimental = experimental != null ? experimental : ExperimentalConfiguration.defaultConfiguration();
+
+        this.acknowledgementsConfig = acknowledgementsConfig != null ? acknowledgementsConfig : AcknowledgementsConfig.defaultConfiguration();
 
         this.pipelineExtensions = pipelineExtensions;
     }
@@ -191,6 +199,10 @@ public class DataPrepperConfiguration implements ExtensionsConfiguration, EventC
 
     public Map<String, String> getEmfAdditionalProperties() {
         return emf.getAdditionalProperties();
+    }
+
+    public OtlpMetricsConfig getOtlpMetricsConfig() {
+        return otlpMetricsConfig;
     }
 
 
@@ -266,6 +278,10 @@ public class DataPrepperConfiguration implements ExtensionsConfiguration, EventC
 
     public EventConfiguration getEventConfiguration() {
         return eventConfiguration;
+    }
+
+    public AcknowledgementsConfig getAcknowledgementsConfig() {
+        return acknowledgementsConfig;
     }
 
     @Override

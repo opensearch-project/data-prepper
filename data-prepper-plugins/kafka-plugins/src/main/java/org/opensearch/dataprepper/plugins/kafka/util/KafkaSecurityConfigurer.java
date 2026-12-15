@@ -113,7 +113,11 @@ public class KafkaSecurityConfigurer {
 
     private static AwsCredentialsProvider mskCredentialsProvider;
     private static AwsCredentialsProvider awsGlueCredentialsProvider;
-    private static GlueSchemaRegistryKafkaDeserializer glueDeserializer;
+    private static SafeGlueSchemaRegistryKafkaDeserializer glueDeserializer;
+
+    static AwsCredentialsProvider getMskCredentialsProvider() {
+        return mskCredentialsProvider;
+    }
 
 
     /*public static void setSaslPlainTextProperties(final KafkaSourceConfig kafkaSourConfig,
@@ -245,18 +249,8 @@ public class KafkaSecurityConfigurer {
             if (Objects.isNull(awsConfig)) {
                 throw new RuntimeException("AWS Config needs to be specified when sasl/aws_msk_iam is set to \"role\"");
             }
-            String baseIamAuthConfig = "software.amazon.msk.auth.iam.IAMLoginModule required " +
-                "awsRoleArn=\"%s\" " +
-                "awsStsRegion=\"%s\"";
-
-            baseIamAuthConfig = String.format(baseIamAuthConfig, awsConfig.getStsRoleArn(), awsConfig.getRegion());
-
-            if (Objects.nonNull(awsConfig.getStsRoleSessionName())) {
-                baseIamAuthConfig += String.format(" awsRoleSessionName=\"%s\"", awsConfig.getStsRoleSessionName());
-            }
-
-            baseIamAuthConfig += ";";
-            properties.put(SASL_JAAS_CONFIG, baseIamAuthConfig);
+            properties.put(SASL_CLIENT_CALLBACK_HANDLER_CLASS, MskIamAuthCredentialsCallbackHandler.class.getName());
+            properties.put(SASL_JAAS_CONFIG, "software.amazon.msk.auth.iam.IAMLoginModule required;");
         } else if (awsIamAuthConfig == AwsIamAuthConfig.DEFAULT) {
             properties.put(SASL_JAAS_CONFIG,
                     "software.amazon.msk.auth.iam.IAMLoginModule required;");
@@ -475,7 +469,7 @@ public class KafkaSecurityConfigurer {
         return Objects.nonNull(encryptionConfig) && encryptionConfig.getType() == encryptionType;
     }
 
-    public static GlueSchemaRegistryKafkaDeserializer getGlueSerializer(
+    public static SafeGlueSchemaRegistryKafkaDeserializer getGlueSerializer(
             final KafkaConsumerConfig kafkaConsumerConfig, final AwsContext awsContext) {
         final AwsConfig awsConfig = kafkaConsumerConfig.getAwsConfig();
         awsGlueCredentialsProvider = awsContext.getOrDefault(awsConfig);
@@ -497,7 +491,8 @@ public class KafkaSecurityConfigurer {
         if (endpointOverride) {
             configs.put(AWSSchemaRegistryConstants.AWS_ENDPOINT, registryUrl);
         }
-        glueDeserializer = new GlueSchemaRegistryKafkaDeserializer(awsGlueCredentialsProvider, configs);
+        glueDeserializer = new SafeGlueSchemaRegistryKafkaDeserializer(
+                new GlueSchemaRegistryKafkaDeserializer(awsGlueCredentialsProvider, configs));
         return glueDeserializer;
     }
 }

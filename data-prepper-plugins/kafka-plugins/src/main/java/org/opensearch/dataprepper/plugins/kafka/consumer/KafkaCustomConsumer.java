@@ -24,6 +24,7 @@ import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.errors.AuthenticationException;
+import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.errors.RebalanceInProgressException;
 import org.apache.kafka.common.utils.ExponentialBackoff;
 import org.apache.kafka.common.errors.RecordDeserializationException;
@@ -34,6 +35,7 @@ import org.opensearch.dataprepper.model.buffer.SizeOverflowException;
 import org.opensearch.dataprepper.model.codec.ByteDecoder;
 import org.opensearch.dataprepper.model.event.Event;
 import org.opensearch.dataprepper.model.event.EventMetadata;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.log.JacksonLog;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.plugins.codec.CompressionOption;
@@ -49,6 +51,7 @@ import software.amazon.awssdk.services.glue.model.AccessDeniedException;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -65,6 +68,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.apache.commons.lang3.exception.ExceptionUtils.getRootCause;
+import static org.opensearch.dataprepper.plugins.kafka.producer.KafkaCustomProducer.EVENT_TYPE_HEADER_KEY;
 
 /**
  * * A utility class which will handle the core Kafka consumer operation.
@@ -104,7 +108,6 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
     private long numRecordsCommitted = 0;
     private final LogRateLimiter errLogRateLimiter;
     private final ByteDecoder byteDecoder;
-    private final long maxRetriesOnException;
     private final ExponentialBackoff exponentialBackoff;
     private long authFailureAttempts;
     private final Map<Integer, Long> partitionToLastReceivedTimestampMillis;
@@ -132,7 +135,6 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
         this.byteDecoder = byteDecoder;
         this.invokeCallbackOnExpiry = invokeCallbackOnExpiry;
         this.topicMetrics = topicMetrics;
-        this.maxRetriesOnException = topicConfig.getMaxPollInterval().toMillis() / (2 * (RETRY_ON_EXCEPTION_SLEEP_MS + BUFFER_WRITE_TIMEOUT));
         this.pauseConsumePredicate = pauseConsumePredicate;
         this.topicMetrics.register(consumer);
         this.offsetsToCommit = new HashMap<>();
@@ -169,6 +171,14 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
 
     KafkaTopicConsumerMetrics getTopicMetrics() {
         return topicMetrics;
+    }
+
+    private <T> EventType getEventType(final ConsumerRecord<String, T> consumerRecord) {
+        final Header eventTypeHeader = consumerRecord.headers().lastHeader(EVENT_TYPE_HEADER_KEY);
+        if (eventTypeHeader == null || eventTypeHeader.value() == null) {
+            return null;
+        }
+        return EventType.getByName(new String(eventTypeHeader.value(), StandardCharsets.UTF_8));
     }
 
     <T> long getRecordTimeStamp(final ConsumerRecord<String, T> consumerRecord, final long nowMs) {
@@ -235,6 +245,8 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
             resetAuthBackoff();
             LOG.debug("Consumed records with count {}", records.count());
             if (Objects.nonNull(records) && !records.isEmpty() && records.count() > 0) {
+                // Time poll() return through buffer handoff, once per non-empty batch.
+                final long processingStartMillis = System.currentTimeMillis();
                 Map<TopicPartition, CommitOffsetRange> offsets = new HashMap<>();
                 AcknowledgementSet acknowledgementSet = null;
                 if (acknowledgementsEnabled) {
@@ -250,6 +262,7 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
                     acknowledgementSet.complete();
                     numberOfAcksPending.incrementAndGet();
                 }
+                topicMetrics.recordProcessingLatency(System.currentTimeMillis() - processingStartMillis);
             }
         } catch (AuthenticationException e) {
             authFailureAttempts++;
@@ -425,6 +438,7 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
                     LOG.debug("Pause and skip consuming from Kafka topic due to an external condition: {}", pauseConsumePredicate);
                     paused = true;
                     consumer.pause(consumer.assignment());
+                    doPoll();
                     Thread.sleep(1000);
                     continue;
                 } else if(paused) {
@@ -525,18 +539,15 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
         if (acknowledgementSet != null) {
             eventRecords.forEach(record -> acknowledgementSet.add(record.getData()));
         }
-        long numRetries = 0;
         while (true) {
             LOG.debug("In while loop for processing records, paused = {}", paused);
             try {
                 buffer.writeAll(eventRecords, BUFFER_WRITE_TIMEOUT);
                 break;
             } catch (Exception e) {
-                if (!paused && numRetries++ > maxRetriesOnException) {
+                if (!paused) {
                     paused = true;
-                    LOG.debug("Preparing to call pause");
                     consumer.pause(consumer.assignment());
-                    LOG.debug("Pause was called");
                 }
                 if (e instanceof SizeOverflowException) {
                     topicMetrics.getNumberOfBufferSizeOverflows().increment();
@@ -544,10 +555,8 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
                     LOG.debug("Error while adding record to buffer, retrying ", e);
                 }
                 try {
-                    LOG.debug("Sleeping due to exception");
                     Thread.sleep(RETRY_ON_EXCEPTION_SLEEP_MS);
-                    if (paused) {
-                        LOG.debug("Calling doPoll()");
+                    if (paused && !shutdownInProgress.get()) {
                         ConsumerRecords<String, ?> records = doPoll();
                         if (records.count() > 0) {
                             LOG.warn("Unexpected records received while the consumer is paused. Resetting the partitions to retry from last read pointer");
@@ -562,7 +571,6 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
         }
 
         if (paused) {
-            LOG.debug("Resuming consumption");
             consumer.resume(consumer.assignment());
             paused = false;
         }
@@ -588,8 +596,9 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
 
                     if(byteDecoder != null) {
                         final long receivedTimeStamp = getRecordTimeStamp(consumerRecord, Instant.now().toEpochMilli());
+                        final EventType eventType = getEventType(consumerRecord);
 
-                        byteDecoder.parse(decompressedInputStream, Instant.ofEpochMilli(receivedTimeStamp), eventRecords::add);
+                        byteDecoder.parse(decompressedInputStream, Instant.ofEpochMilli(receivedTimeStamp), eventType, eventRecords::add);
                     } else {
                         JsonNode jsonNode = objectMapper.readValue(decompressedInputStream, JsonNode.class);
 
@@ -607,6 +616,12 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
 
             processRecords(acknowledgementSet, eventRecords);
 
+            if (acknowledgementsEnabled && getPartitionEpoch(topicPartition) != partitionEpoch) {
+                LOG.info("Partition {} was revoked or reassigned while writing records to the buffer. Its offsets from this poll will not be committed.",
+                        topicPartition);
+                continue;
+            }
+
             long lastOffset = partitionRecords.get(partitionRecords.size() - 1).offset();
             long firstOffset = partitionRecords.get(0).offset();
             Range<Long> offsetRange = Range.between(firstOffset, lastOffset);
@@ -620,6 +635,7 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
     }
 
     public void closeConsumer(){
+        topicMetrics.deregister(consumer);
         consumer.close();
     }
 
@@ -629,6 +645,8 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
 
     @Override
     public void onPartitionsAssigned(Collection<TopicPartition> partitions) {
+        // Monotonic count of assignments; unlike joinRate it cannot miss brief events between scrapes.
+        topicMetrics.getNumberOfRebalances().increment();
         synchronized(this) {
             final long epoch = getCurrentTimeNanos();
 
@@ -639,6 +657,9 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
                 }
                 LOG.info("Assigned partition {}", topicPartition);
                 ownedPartitionsEpoch.put(topicPartition, epoch);
+                if (partitionCommitTrackerMap.remove(topicPartition.partition()) != null) {
+                    LOG.warn("Removed stale commit tracker for newly assigned partition {}", topicPartition);
+                }
             }
             if (paused) {
                 consumer.pause(consumer.assignment());
@@ -649,16 +670,19 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
 
     @Override
     public void onPartitionsRevoked(Collection<TopicPartition> partitions) {
+        topicMetrics.getNumberOfPartitionsRevoked().increment(partitions.size());
         synchronized(this) {
             commitOffsets(true);
             for (TopicPartition topicPartition : partitions) {
                 if (!ownedPartitionsEpoch.containsKey(topicPartition)) {
                     LOG.info("Partition {} not owned", topicPartition);
+                    partitionCommitTrackerMap.remove(topicPartition.partition());
                     continue;
                 }
                 LOG.info("Revoked partition {}", topicPartition);
                 ownedPartitionsEpoch.remove(topicPartition);
                 partitionCommitTrackerMap.remove(topicPartition.partition());
+                topicMetrics.clearPartitionLag(topicPartition.partition());
             }
             if (paused) {
                 consumer.pause(consumer.assignment());

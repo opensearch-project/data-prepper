@@ -10,6 +10,7 @@
 package org.opensearch.dataprepper.model.buffer;
 
 import org.opensearch.dataprepper.model.CheckpointState;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.record.Record;
 
 import java.time.Duration;
@@ -55,6 +56,11 @@ public abstract class DelegatingBuffer<T extends Record<?>> implements Buffer<T>
     @Override
     public void writeBytes(final byte[] bytes, final String key, final int timeoutInMillis) throws Exception {
         delegateBuffer.writeBytes(bytes, key, timeoutInMillis);
+    }
+
+    @Override
+    public void writeBytes(final byte[] bytes, final String key, final int timeoutInMillis, final EventType eventType) throws Exception {
+        delegateBuffer.writeBytes(bytes, key, timeoutInMillis, eventType);
     }
 
     @Override

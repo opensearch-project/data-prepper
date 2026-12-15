@@ -55,6 +55,10 @@ public class IndexManagerFactory {
                 indexManager = new TraceAnalyticsRawIndexManager(
                         restHighLevelClient, openSearchClient, openSearchSinkConfiguration, clusterSettingsParser, templateStrategy, indexAlias);
                 break;
+            case TRACE_ANALYTICS_RAW_PLAIN_V2:
+                indexManager = new OTelAPMSpanIndexManager(
+                        restHighLevelClient, openSearchClient, openSearchSinkConfiguration, clusterSettingsParser, templateStrategy, indexAlias);
+                break;
             case TRACE_ANALYTICS_SERVICE_MAP:
                 indexManager = new TraceAnalyticsServiceMapIndexManager(
                         restHighLevelClient, openSearchClient, openSearchSinkConfiguration, clusterSettingsParser, templateStrategy, indexAlias);
@@ -66,6 +70,10 @@ public class IndexManagerFactory {
             case LOG_ANALYTICS:
             case LOG_ANALYTICS_PLAIN:
                 indexManager = new LogAnalyticsIndexManager(
+                        restHighLevelClient, openSearchClient, openSearchSinkConfiguration, clusterSettingsParser, templateStrategy, indexAlias);
+                break;
+            case GENAI_EVALUATION_PLAIN:
+                indexManager = new GenAIEvaluationPlainIndexManager(
                         restHighLevelClient, openSearchClient, openSearchSinkConfiguration, clusterSettingsParser, templateStrategy, indexAlias);
                 break;
             case METRIC_ANALYTICS:
@@ -142,6 +150,24 @@ public class IndexManagerFactory {
 
     }
 
+    private static class OTelAPMSpanIndexManager extends AbstractIndexManager {
+
+        public OTelAPMSpanIndexManager(final RestHighLevelClient restHighLevelClient,
+                                       final OpenSearchClient openSearchClient,
+                                       final OpenSearchSinkConfiguration openSearchSinkConfiguration,
+                                       final ClusterSettingsParser clusterSettingsParser,
+                                       final TemplateStrategy templateStrategy,
+                                       final String indexAlias) {
+            super(restHighLevelClient, openSearchClient, openSearchSinkConfiguration, clusterSettingsParser, templateStrategy, indexAlias);
+            this.ismPolicyManagementStrategy = new IsmPolicyManagement(
+                    openSearchClient,
+                    restHighLevelClient,
+                    IndexConstants.OTEL_APM_SPAN_ISM_POLICY,
+                    IndexConstants.OTEL_APM_SPAN_ISM_FILE_WITH_ISM_TEMPLATE,
+                    IndexConstants.OTEL_APM_SPAN_ISM_FILE_NO_ISM_TEMPLATE);
+        }
+    }
+
     private static class TraceAnalyticsServiceMapIndexManager extends AbstractIndexManager {
 
         public TraceAnalyticsServiceMapIndexManager(final RestHighLevelClient restHighLevelClient,
@@ -188,6 +214,34 @@ public class IndexManagerFactory {
                     IndexConstants.LOGS_ISM_POLICY,
                     IndexConstants.LOGS_ISM_FILE_WITH_ISM_TEMPLATE,
                     IndexConstants.LOGS_ISM_FILE_NO_ISM_TEMPLATE);
+        }
+    }
+
+    /**
+     * Manages the GenAI evaluation index. With ISM it writes to the {@code otel-v1-genai-evaluation} alias over
+     * {@code otel-v1-genai-evaluation-000001}, like {@link LogAnalyticsIndexManager}. Amazon OpenSearch Serverless
+     * supports neither ISM nor aliases, so there it writes to a plain index named after the alias, matched exactly
+     * by the same index template.
+     */
+    private static class GenAIEvaluationPlainIndexManager extends AbstractIndexManager {
+
+        public GenAIEvaluationPlainIndexManager(final RestHighLevelClient restHighLevelClient,
+                                                final OpenSearchClient openSearchClient,
+                                                final OpenSearchSinkConfiguration openSearchSinkConfiguration,
+                                                final ClusterSettingsParser clusterSettingsParser,
+                                                final TemplateStrategy templateStrategy,
+                                                final String indexAlias) {
+            super(restHighLevelClient, openSearchClient, openSearchSinkConfiguration, clusterSettingsParser, templateStrategy, indexAlias);
+            if (openSearchSinkConfiguration.getIndexConfiguration().getServerless()) {
+                this.ismPolicyManagementStrategy = new NoIsmPolicyManagement(openSearchClient, restHighLevelClient);
+            } else {
+                this.ismPolicyManagementStrategy = new IsmPolicyManagement(
+                        openSearchClient,
+                        restHighLevelClient,
+                        IndexConstants.GENAI_EVALUATION_ISM_POLICY,
+                        IndexConstants.GENAI_EVALUATION_ISM_FILE_WITH_ISM_TEMPLATE,
+                        IndexConstants.GENAI_EVALUATION_ISM_FILE_NO_ISM_TEMPLATE);
+            }
         }
     }
 

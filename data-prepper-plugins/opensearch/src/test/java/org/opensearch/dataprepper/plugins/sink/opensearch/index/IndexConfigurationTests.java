@@ -23,15 +23,18 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.apache.commons.io.FileUtils.ONE_MB;
@@ -51,6 +54,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexConfiguration.AWS_OPTION;
+import static org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexConfiguration.COMPONENT_TEMPLATES;
+import static org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexConfiguration.COMPOSED_OF;
 import static org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexConfiguration.DISTRIBUTION_VERSION;
 import static org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexConfiguration.DOCUMENT_ROOT_KEY;
 import static org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexConfiguration.DOCUMENT_VERSION_EXPRESSION;
@@ -64,6 +69,10 @@ import static org.opensearch.dataprepper.plugins.sink.opensearch.index.IndexCons
 
 @SuppressWarnings("unchecked")
 public class IndexConfigurationTests {
+    private static final Map<String, Object> KEYWORD_256 = Map.of("type", "keyword", "ignore_above", 256);
+    private static final Map<String, Object> EVENT_NAME_MAPPING = Map.of("type", "text", "fields", Map.of("keyword", KEYWORD_256));
+    private static final List<String> GENAI_EVALUATION_COMPONENT_TEMPLATES = List.of(
+            "otel-v1-genai-evaluation-logs-plain", "otel-v1-genai-evaluation-fields");
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
     private static final String DEFAULT_TEMPLATE_FILE = "test-template-withshards.json";
@@ -126,6 +135,97 @@ public class IndexConfigurationTests {
         assertThat(dynamicTemplates.get(1), hasKey("span_attributes_map"));
     }
 
+    @ParameterizedTest
+    @EnumSource(value = TemplateType.class)
+    public void testRawAPMSpanPlainV2AlwaysUsesComposedIndexTemplate(final TemplateType templateType) throws IOException {
+        final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2.getValue())
+                .withTemplateType(templateType.getTypeName())
+                .build();
+        assertThat(indexConfiguration.getTemplateType(), equalTo(TemplateType.INDEX_TEMPLATE));
+        assertThat(indexConfiguration.getIndexAlias(), equalTo("otel-v2-apm-span"));
+        assertThat(indexConfiguration.getDocumentId(), equalTo("${traceId}/${spanId}"));
+
+        final Map<String, Object> indexTemplate = indexConfiguration.getIndexTemplate();
+        assertThat(indexTemplate.get(COMPOSED_OF), equalTo(List.of("otel-v2-apm-span-plain", "otel-v2-apm-span-nested-keyword")));
+        assertThat(indexTemplate.get("template"), equalTo(Map.of("settings", Map.of("index.append_only.enabled", false))));
+
+        final Map<String, Map<String, Object>> componentTemplates = indexConfiguration.getManagedComponentTemplates();
+        assertThat(new ArrayList<>(componentTemplates.keySet()), equalTo(indexTemplate.get(COMPOSED_OF)));
+
+        // The plain component carries the plain span template's mappings and version unchanged.
+        final Map<String, Object> plainTemplate = new ObjectMapper().readValue(
+                getClass().getClassLoader().getResource("index-template/" + IndexConstants.RAW_STANDARD_TEMPLATE_FILE),
+                new TypeReference<Map<String, Object>>() {});
+        assertThat(componentTemplates.get("otel-v2-apm-span-plain"), equalTo(plainTemplate));
+
+        final Map<String, Object> nestedKeyword = componentTemplates.get("otel-v2-apm-span-nested-keyword");
+        assertThat(nestedKeyword.get("version"), equalTo(1));
+        final Map<String, Object> mappings = (Map<String, Object>) ((Map<String, Object>) nestedKeyword.get("template")).get("mappings");
+        final List<Map<String, Object>> dynamicTemplates = (List<Map<String, Object>>) mappings.get("dynamic_templates");
+        assertThat(dynamicTemplates.size(), equalTo(2));
+        for (final String nestedField : List.of("events", "links")) {
+            final Map<String, Object> dynamicTemplate = dynamicTemplates.stream()
+                    .filter(entry -> entry.containsKey("string_" + nestedField + "_attributes"))
+                    .map(entry -> (Map<String, Object>) entry.get("string_" + nestedField + "_attributes"))
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(dynamicTemplate.get("path_match"), equalTo(nestedField + ".attributes.*"));
+            assertThat(dynamicTemplate.get("match_mapping_type"), equalTo("string"));
+            assertThat(dynamicTemplate.get("mapping"), equalTo(Map.of("type", "keyword", "ignore_above", 256)));
+        }
+    }
+
+    @Test
+    public void testRawAPMSpanPlainV2AppendsConfiguredComponentTemplates() {
+        final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2.getValue())
+                .withComponentTemplates(List.of("parquet-settings"))
+                .build();
+        assertThat(indexConfiguration.getIndexTemplate().get(COMPOSED_OF),
+                equalTo(List.of("otel-v2-apm-span-plain", "otel-v2-apm-span-nested-keyword", "parquet-settings")));
+        assertThat(indexConfiguration.getManagedComponentTemplates().keySet(),
+                equalTo(Set.of("otel-v2-apm-span-plain", "otel-v2-apm-span-nested-keyword")));
+    }
+
+    @Test
+    public void testRawAPMSpanPlainV2RejectsEs6() {
+        final IndexConfiguration.Builder builder = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2.getValue())
+                .withDistributionVersion(DistributionVersion.ES6.getVersion());
+        assertThrows(InvalidPluginConfigurationException.class, builder::build);
+    }
+
+    @Test
+    public void testReadIndexConfigWithIndexTypeOverride() throws JsonProcessingException {
+        final Map<String, Object> metadata = initializeConfigMetaData(
+                IndexType.TRACE_ANALYTICS_RAW_PLAIN.getValue(), null, null, null, null, null, null);
+        metadata.put(TEMPLATE_TYPE, TemplateType.V1.getTypeName());
+        final OpenSearchSinkConfig openSearchSinkConfig = getOpenSearchSinkConfig(metadata);
+
+        final IndexConfiguration v2 = IndexConfiguration.readIndexConfig(openSearchSinkConfig, null, IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2);
+        assertThat(v2.getIndexType(), equalTo(IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2));
+        assertThat(v2.getIndexAlias(), equalTo("otel-v2-apm-span"));
+        assertThat(v2.getTemplateType(), equalTo(TemplateType.INDEX_TEMPLATE));
+        assertThat(v2.getIndexTemplate().get(COMPOSED_OF),
+                equalTo(List.of("otel-v2-apm-span-plain", "otel-v2-apm-span-nested-keyword")));
+
+        final IndexConfiguration configured = IndexConfiguration.readIndexConfig(openSearchSinkConfig, null, null);
+        assertThat(configured.getIndexType(), equalTo(IndexType.TRACE_ANALYTICS_RAW_PLAIN));
+        assertThat(configured.getIndexAlias(), equalTo("otel-v1-apm-span"));
+        assertThat(configured.getTemplateType(), equalTo(TemplateType.V1));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = IndexType.class, names = {"TRACE_ANALYTICS_RAW_PLAIN_V2", "GENAI_EVALUATION_PLAIN"}, mode = EnumSource.Mode.EXCLUDE)
+    public void testOtherIndexTypesHaveNoManagedComponentTemplates(final IndexType indexType) {
+        final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder()
+                .withIndexType(indexType.getValue())
+                .withIndexAlias("my-index")
+                .build();
+        assertThat(indexConfiguration.getManagedComponentTemplates(), anEmptyMap());
+    }
+
     @Test
     public void testServiceMapWithIndexTemplates() {
         final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder()
@@ -144,6 +244,437 @@ public class IndexConfigurationTests {
 
         assertThat(dynamicTemplates.size(), equalTo(1));
         assertThat(dynamicTemplates.get(0), hasKey("strings_as_keyword"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = IndexType.class, names = {"TRACE_ANALYTICS_RAW_PLAIN", "LOG_ANALYTICS_PLAIN", "OTEL_APM_SERVICE_MAP"})
+    public void testBuiltInIndexTypeWithComponentTemplates(final IndexType indexType) {
+        final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder()
+                .withIndexType(indexType.getValue())
+                .withTemplateType(TemplateType.INDEX_TEMPLATE.getTypeName())
+                .withComponentTemplates(List.of("parquet-settings", "compression-settings"))
+                .build();
+        assertThat(indexConfiguration.getIndexTemplate(), hasKey("template"));
+        assertThat(indexConfiguration.getIndexTemplate().get(COMPOSED_OF),
+                equalTo(List.of("parquet-settings", "compression-settings")));
+    }
+
+    @Test
+    public void testCustomWithComponentTemplatesOnly() throws JsonProcessingException {
+        final Map<String, Object> metadata = initializeConfigMetaData(
+                null, "my-index", null, null, null, null, null);
+        metadata.put(TEMPLATE_TYPE, TemplateType.INDEX_TEMPLATE.getTypeName());
+        metadata.put(COMPONENT_TEMPLATES, List.of("parquet-settings"));
+        final IndexConfiguration indexConfiguration = IndexConfiguration.readIndexConfig(getOpenSearchSinkConfig(metadata));
+        assertThat(indexConfiguration.getIndexTemplate(), equalTo(Map.of(COMPOSED_OF, List.of("parquet-settings"))));
+    }
+
+    @Test
+    public void testComponentTemplatesAppendToComposedOfInTemplateContent() throws JsonProcessingException {
+        final String templateContent = "{\"composed_of\": [\"from-file\", \"shared\"], \"template\": {}}";
+        final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder()
+                .withIndexAlias("my-index")
+                .withTemplateType(TemplateType.INDEX_TEMPLATE.getTypeName())
+                .withTemplateContent(templateContent)
+                .withComponentTemplates(List.of("shared", "from-config"))
+                .build();
+        assertThat(indexConfiguration.getIndexTemplate().get(COMPOSED_OF),
+                equalTo(List.of("from-file", "shared", "from-config")));
+    }
+
+    @Test
+    public void testComponentTemplatesRequireIndexTemplateType() {
+        final IndexConfiguration.Builder builder = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.TRACE_ANALYTICS_RAW_PLAIN.getValue())
+                .withTemplateType(TemplateType.V1.getTypeName())
+                .withComponentTemplates(List.of("parquet-settings"));
+        assertThrows(InvalidPluginConfigurationException.class, builder::build);
+    }
+
+    @Test
+    public void testComponentTemplatesRejectedWhenManagementDisabled() {
+        final IndexConfiguration.Builder builder = new IndexConfiguration.Builder()
+                .withIndexAlias("my-index")
+                .withIndexType(IndexType.MANAGEMENT_DISABLED.getValue())
+                .withTemplateType(TemplateType.INDEX_TEMPLATE.getTypeName())
+                .withComponentTemplates(List.of("parquet-settings"));
+        assertThrows(InvalidPluginConfigurationException.class, builder::build);
+    }
+
+    @Test
+    public void testComponentTemplatesRejectEmptyName() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new IndexConfiguration.Builder().withComponentTemplates(List.of("")));
+    }
+
+    @Test
+    public void testNoComponentTemplatesLeavesTemplateUnchanged() {
+        final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.TRACE_ANALYTICS_RAW_PLAIN.getValue())
+                .withTemplateType(TemplateType.INDEX_TEMPLATE.getTypeName())
+                .build();
+        assertThat(indexConfiguration.getIndexTemplate(), not(hasKey(COMPOSED_OF)));
+    }
+
+    @Test
+    public void testOTelAPMServiceMap_dependencyAttributesMappedAsKeywordWithKeywordSubField() {
+        final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder().withIndexType(
+                IndexType.OTEL_APM_SERVICE_MAP.getValue()).build();
+        final Map<String, Object> indexTemplate = indexConfiguration.getIndexTemplate();
+        // Version 2: platform keys (*.keyAttributes.*) mapped as keyword; bumped so upgrades apply it.
+        assertThat(indexTemplate.get("version"), equalTo(2));
+        assertDependencyAttributesMapping((Map<String, Object>) indexTemplate.get("mappings"));
+        assertKeywordDynamicTemplate((Map<String, Object>) indexTemplate.get("mappings"),
+                "string_key_attributes", "*.keyAttributes.*");
+    }
+
+    @Test
+    public void testOTelAPMServiceMapWithIndexTemplates_dependencyAttributesMappedAsKeywordWithKeywordSubField() {
+        final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.OTEL_APM_SERVICE_MAP.getValue())
+                .withTemplateType(TemplateType.INDEX_TEMPLATE.getTypeName())
+                .build();
+        final Map<String, Object> indexTemplate = indexConfiguration.getIndexTemplate();
+        assertThat(indexTemplate.get("version"), equalTo(2));
+        final Map<String, Object> template = (Map<String, Object>) indexTemplate.get("template");
+        assertDependencyAttributesMapping((Map<String, Object>) template.get("mappings"));
+        assertKeywordDynamicTemplate((Map<String, Object>) template.get("mappings"),
+                "string_key_attributes", "*.keyAttributes.*");
+    }
+
+    private void assertKeywordDynamicTemplate(final Map<String, Object> mappings, final String name,
+                                              final String pathMatch) {
+        final List<Map<String, Object>> dynamicTemplates = (List<Map<String, Object>>) mappings.get("dynamic_templates");
+        final Map<String, Object> dynamicTemplate = dynamicTemplates.stream()
+                .filter(t -> t.containsKey(name))
+                .map(t -> (Map<String, Object>) t.get(name))
+                .findFirst()
+                .orElseThrow();
+        assertThat(dynamicTemplate.get("path_match"), equalTo(pathMatch));
+        final Map<String, Object> mapping = (Map<String, Object>) dynamicTemplate.get("mapping");
+        assertThat(mapping.get("type"), equalTo("keyword"));
+        assertThat(mapping.get("fields"), equalTo(Map.of("keyword", Map.of("type", "keyword"))));
+    }
+
+    @Test
+    public void testGenAIEvaluation_composesManagedComponentTemplatesWithFixedAlias() {
+        final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.GENAI_EVALUATION_PLAIN.getValue())
+                .withIndexAlias("ignored-index-alias")
+                .build();
+        assertThat(indexConfiguration.getIndexType(), equalTo(IndexType.GENAI_EVALUATION_PLAIN));
+        assertThat(indexConfiguration.getIndexAlias(), equalTo("otel-v1-genai-evaluation"));
+        assertThat(indexConfiguration.getTemplateType(), equalTo(TemplateType.INDEX_TEMPLATE));
+        final Map<String, Object> indexTemplate = indexConfiguration.getIndexTemplate();
+        assertThat(indexTemplate.keySet(), equalTo(Set.of("version", "priority", COMPOSED_OF)));
+        assertThat(indexTemplate.get("version"), equalTo(1));
+        assertThat(indexTemplate.get("priority"), equalTo(100));
+        assertThat(indexTemplate.get(COMPOSED_OF), equalTo(GENAI_EVALUATION_COMPONENT_TEMPLATES));
+
+        // Created in composed_of order, before the index template that references them.
+        final Map<String, Map<String, Object>> componentTemplates = indexConfiguration.getManagedComponentTemplates();
+        assertThat(new ArrayList<>(componentTemplates.keySet()), equalTo(GENAI_EVALUATION_COMPONENT_TEMPLATES));
+    }
+
+    @Test
+    public void testGenAIEvaluation_logsComponentIsTheLogAnalyticsPlainTemplate() throws IOException {
+        final Map<String, Object> logsComponent = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.GENAI_EVALUATION_PLAIN.getValue())
+                .build().getManagedComponentTemplates().get("otel-v1-genai-evaluation-logs-plain");
+
+        // The template block and version of the composable logs template, read at runtime rather than copied.
+        final Map<String, Object> logsTemplate = OBJECT_MAPPER.readValue(
+                getClass().getClassLoader().getResource("index-template/" + IndexConstants.LOGS_STANDARD_TEMPLATE_FILE),
+                new TypeReference<Map<String, Object>>() {});
+        assertThat(logsComponent, equalTo(Map.of("version", logsTemplate.get("version"), "template", logsTemplate.get("template"))));
+        final Map<String, Object> logAnalyticsPlainTemplate = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.LOG_ANALYTICS_PLAIN.getValue())
+                .withTemplateType(TemplateType.INDEX_TEMPLATE.getTypeName())
+                .build().getIndexTemplate();
+        assertThat(logsComponent.get("template"), equalTo(logAnalyticsPlainTemplate.get("template")));
+    }
+
+    @Test
+    public void testGenAIEvaluation_fieldsComponentHoldsOnlyTheEvaluationFields() {
+        final Map<String, Object> fieldsComponent = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.GENAI_EVALUATION_PLAIN.getValue())
+                .build().getManagedComponentTemplates().get("otel-v1-genai-evaluation-fields");
+        assertThat(fieldsComponent.keySet(), equalTo(Set.of("version", "template")));
+        assertThat(fieldsComponent.get("version"), equalTo(1));
+        final Map<String, Object> template = (Map<String, Object>) fieldsComponent.get("template");
+        assertThat(template.keySet(), equalTo(Set.of("mappings")));
+        final Map<String, Object> mappings = (Map<String, Object>) template.get("mappings");
+        assertThat(mappings.keySet(), equalTo(Set.of("properties")));
+
+        final Map<String, Object> fields = new HashMap<>();
+        flattenProperties("", (Map<String, Object>) mappings.get("properties"), fields);
+        final Map<String, Object> expectedFields = new HashMap<>();
+        expectedFields.put("eventName", EVENT_NAME_MAPPING);
+        for (final String doubleField : List.of(
+                "gen_ai.evaluation.score.value",
+                "opensearch.gen_ai.evaluation.score.min",
+                "opensearch.gen_ai.evaluation.score.max",
+                "opensearch.gen_ai.evaluation.score.threshold")) {
+            expectedFields.put("attributes." + doubleField, Map.of("type", "double"));
+        }
+        expectedFields.put("attributes.gen_ai.evaluation.explanation", Map.of("type", "text"));
+        for (final String keywordField : List.of(
+                "test.case.id",
+                "test.suite.run.id",
+                "gen_ai.agent.version",
+                "opensearch.gen_ai.evaluation.evaluator.version",
+                "gen_ai.prompt.version",
+                "gen_ai.evaluation.name",
+                "gen_ai.evaluation.score.label",
+                "error.type",
+                "gen_ai.agent.name",
+                "gen_ai.conversation.id",
+                "test.suite.name",
+                "opensearch.gen_ai.evaluation.level",
+                "opensearch.gen_ai.evaluation.score.direction")) {
+            expectedFields.put("attributes." + keywordField, KEYWORD_256);
+        }
+        assertThat(fields, equalTo(expectedFields));
+    }
+
+    @Test
+    public void testGenAIEvaluation_mergedMappingsEqualTheEvaluationTemplate() throws IOException {
+        final Map<String, Object> expectedMappings = OBJECT_MAPPER.readValue(
+                getClass().getClassLoader().getResource("genai-evaluation-expected-mappings.json"),
+                new TypeReference<Map<String, Object>>() {});
+
+        final Map<String, Object> mergedMappings = mergedGenAIEvaluationMappings();
+
+        assertThat(mergedMappings, equalTo(expectedMappings));
+        assertGenAIEvaluationMappings(mergedMappings);
+    }
+
+    @Test
+    public void testGenAIEvaluationFromSinkConfigWithoutTemplateType_usesIndexTemplate() throws JsonProcessingException {
+        final Map<String, Object> metadata = initializeConfigMetaData(
+                IndexType.GENAI_EVALUATION_PLAIN.getValue(), null, null, null, null, null, null);
+        final IndexConfiguration indexConfiguration = IndexConfiguration.readIndexConfig(getOpenSearchSinkConfig(metadata));
+        assertThat(indexConfiguration.getTemplateType(), equalTo(TemplateType.INDEX_TEMPLATE));
+        assertThat(indexConfiguration.getIndexTemplate().get(COMPOSED_OF), equalTo(GENAI_EVALUATION_COMPONENT_TEMPLATES));
+    }
+
+    @Test
+    public void testGenAIEvaluationFromSinkConfigWithV1TemplateType_isRejected() throws JsonProcessingException {
+        final Map<String, Object> metadata = initializeConfigMetaData(
+                IndexType.GENAI_EVALUATION_PLAIN.getValue(), null, null, null, null, null, null);
+        metadata.put(TEMPLATE_TYPE, TemplateType.V1.getTypeName());
+        final OpenSearchSinkConfig openSearchSinkConfig = getOpenSearchSinkConfig(metadata);
+        final InvalidPluginConfigurationException exception = assertThrows(InvalidPluginConfigurationException.class,
+                () -> IndexConfiguration.readIndexConfig(openSearchSinkConfig));
+        assertThat(exception.getMessage(), equalTo(
+                "index_type genai-evaluation-plain requires template_type index-template; v1 is not supported"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = IndexType.class, names = {"LOG_ANALYTICS_PLAIN", "TRACE_ANALYTICS_RAW_PLAIN", "CUSTOM"})
+    public void testOtherIndexTypesFromSinkConfigWithoutTemplateType_stillUseV1(final IndexType indexType) throws JsonProcessingException {
+        final Map<String, Object> metadata = initializeConfigMetaData(
+                indexType.getValue(), "my-index", null, null, null, null, null);
+        final IndexConfiguration indexConfiguration = IndexConfiguration.readIndexConfig(getOpenSearchSinkConfig(metadata));
+        assertThat(indexConfiguration.getTemplateType(), equalTo(TemplateType.V1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testGenAIEvaluationWithV1TemplateType_isRejected(final boolean serverless) {
+        final IndexConfiguration.Builder builder = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.GENAI_EVALUATION_PLAIN.getValue())
+                .withTemplateType(TemplateType.V1.getTypeName())
+                .withServerless(serverless);
+        assertThrows(InvalidPluginConfigurationException.class, builder::build);
+    }
+
+    @Test
+    public void testGenAIEvaluationWithEs6_isRejected() {
+        final IndexConfiguration.Builder builder = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.GENAI_EVALUATION_PLAIN.getValue())
+                .withDistributionVersion(DistributionVersion.ES6.getVersion());
+        final InvalidPluginConfigurationException exception = assertThrows(InvalidPluginConfigurationException.class, builder::build);
+        assertThat(exception.getMessage(), equalTo(
+                "index_type genai-evaluation-plain is not supported with distribution_version es6"));
+    }
+
+    @Test
+    public void testGenAIEvaluationWithExplicitIndexTemplateType_isAccepted() {
+        final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.GENAI_EVALUATION_PLAIN.getValue())
+                .withTemplateType(TemplateType.INDEX_TEMPLATE.getTypeName())
+                .build();
+        assertThat(indexConfiguration.getTemplateType(), equalTo(TemplateType.INDEX_TEMPLATE));
+    }
+
+    @Test
+    public void testGenAIEvaluationOnServerless_composesTheSameComponentTemplates() {
+        final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.GENAI_EVALUATION_PLAIN.getValue())
+                .withServerless(true)
+                .build();
+        assertThat(indexConfiguration.getServerless(), equalTo(true));
+        assertThat(indexConfiguration.getIndexAlias(), equalTo("otel-v1-genai-evaluation"));
+        assertThat(indexConfiguration.getTemplateType(), equalTo(TemplateType.INDEX_TEMPLATE));
+        assertThat(indexConfiguration.getIndexTemplate().get(COMPOSED_OF), equalTo(GENAI_EVALUATION_COMPONENT_TEMPLATES));
+        assertThat(new ArrayList<>(indexConfiguration.getManagedComponentTemplates().keySet()),
+                equalTo(GENAI_EVALUATION_COMPONENT_TEMPLATES));
+    }
+
+    @Test
+    public void testGenAIEvaluationAppendsConfiguredComponentTemplates() {
+        final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.GENAI_EVALUATION_PLAIN.getValue())
+                .withComponentTemplates(List.of("parquet-settings"))
+                .build();
+        assertThat(indexConfiguration.getIndexTemplate().get(COMPOSED_OF), equalTo(List.of(
+                "otel-v1-genai-evaluation-logs-plain", "otel-v1-genai-evaluation-fields", "parquet-settings")));
+        assertThat(new ArrayList<>(indexConfiguration.getManagedComponentTemplates().keySet()),
+                equalTo(GENAI_EVALUATION_COMPONENT_TEMPLATES));
+    }
+
+    /**
+     * Merges the mappings of the managed component templates in {@code composed_of} order, as OpenSearch does
+     * when it creates an index: objects merge field by field and a later component wins for any other value.
+     */
+    private Map<String, Object> mergedGenAIEvaluationMappings() {
+        final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder()
+                .withIndexType(IndexType.GENAI_EVALUATION_PLAIN.getValue())
+                .build();
+        final Map<String, Object> merged = new HashMap<>();
+        for (final String componentTemplateName : (List<String>) indexConfiguration.getIndexTemplate().get(COMPOSED_OF)) {
+            final Map<String, Object> componentTemplate = indexConfiguration.getManagedComponentTemplates().get(componentTemplateName);
+            deepMerge(merged, (Map<String, Object>) ((Map<String, Object>) componentTemplate.get("template")).get("mappings"));
+        }
+        return merged;
+    }
+
+    private static void deepMerge(final Map<String, Object> target, final Map<String, Object> source) {
+        for (final Map.Entry<String, Object> entry : source.entrySet()) {
+            final Object existing = target.get(entry.getKey());
+            if (existing instanceof Map && entry.getValue() instanceof Map) {
+                final Map<String, Object> mergedValue = new HashMap<>((Map<String, Object>) existing);
+                deepMerge(mergedValue, (Map<String, Object>) entry.getValue());
+                target.put(entry.getKey(), mergedValue);
+            } else {
+                target.put(entry.getKey(), entry.getValue());
+            }
+        }
+    }
+
+    private void assertGenAIEvaluationMappings(final Map<String, Object> mappings) {
+        assertThat(mappings.get("date_detection"), equalTo(false));
+        final Map<String, Object> properties = (Map<String, Object>) mappings.get("properties");
+        assertThat(properties.get("@timestamp"), equalTo(Map.of("type", "date_nanos")));
+        assertThat(properties.get("time"), equalTo(Map.of("type", "date_nanos")));
+        assertThat(properties.get("observedTime"), equalTo(Map.of("type", "date_nanos")));
+        assertThat(getProperties(properties, "severity").get("text"), equalTo(Map.of("type", "keyword", "ignore_above", 32)));
+        // The default dynamic mapping of a top-level string, so indices created before and after the pin agree.
+        assertThat(properties.get("eventName"), equalTo(EVENT_NAME_MAPPING));
+
+        final Map<String, Object> attributes = getProperties(properties, "attributes");
+        assertThat(attributes.keySet(), equalTo(Set.of("gen_ai", "opensearch", "test", "error")));
+        assertThat(getProperties(attributes, "error"), equalTo(Map.of("type", KEYWORD_256)));
+        final Map<String, Object> genAI = getProperties(attributes, "gen_ai");
+        assertThat(genAI.keySet(), equalTo(Set.of("evaluation", "agent", "prompt", "conversation")));
+        final Map<String, Object> evaluation = getProperties(genAI, "evaluation");
+        assertThat(evaluation.keySet(), equalTo(Set.of("score", "explanation", "name")));
+        assertThat(getProperties(evaluation, "score"), equalTo(Map.of(
+                "value", Map.of("type", "double"),
+                "label", KEYWORD_256)));
+        assertThat(evaluation.get("explanation"), equalTo(Map.of("type", "text")));
+        assertThat(evaluation.get("name"), equalTo(KEYWORD_256));
+        assertThat(getProperties(genAI, "agent"), equalTo(Map.of("version", KEYWORD_256, "name", KEYWORD_256)));
+        assertThat(getProperties(genAI, "prompt"), equalTo(Map.of("version", KEYWORD_256)));
+        assertThat(getProperties(genAI, "conversation"), equalTo(Map.of("id", KEYWORD_256)));
+
+        final Map<String, Object> opensearchEvaluation = getProperties(getProperties(getProperties(attributes, "opensearch"), "gen_ai"), "evaluation");
+        assertThat(opensearchEvaluation.keySet(), equalTo(Set.of("score", "evaluator", "level")));
+        assertThat(getProperties(opensearchEvaluation, "score"), equalTo(Map.of(
+                "min", Map.of("type", "double"),
+                "max", Map.of("type", "double"),
+                "threshold", Map.of("type", "double"),
+                "direction", KEYWORD_256)));
+        assertThat(getProperties(opensearchEvaluation, "evaluator"), equalTo(Map.of("version", KEYWORD_256)));
+        assertThat(opensearchEvaluation.get("level"), equalTo(KEYWORD_256));
+
+        final Map<String, Object> test = getProperties(attributes, "test");
+        assertThat(getProperties(test, "case"), equalTo(Map.of("id", KEYWORD_256)));
+        assertThat(getProperties(test, "suite"), equalTo(Map.of(
+                "name", KEYWORD_256,
+                "run", Map.of("properties", Map.of("id", KEYWORD_256)))));
+
+        final List<Map<String, Object>> dynamicTemplates = (List<Map<String, Object>>) mappings.get("dynamic_templates");
+        final Map<String, Object> stringAttributes = dynamicTemplates.stream()
+                .filter(dynamicTemplate -> dynamicTemplate.containsKey("string_attributes"))
+                .map(dynamicTemplate -> (Map<String, Object>) dynamicTemplate.get("string_attributes"))
+                .findFirst()
+                .orElseThrow();
+        assertThat(stringAttributes.get("path_match"), equalTo("attributes.*"));
+        assertThat(stringAttributes.get("mapping"), equalTo(KEYWORD_256));
+    }
+
+    @Test
+    public void testGenAIEvaluationMappings_mapEveryFieldTheAgentEvaluationsUiQueries() {
+        final Map<String, Object> mappings = mergedGenAIEvaluationMappings();
+        final Map<String, Object> fields = new HashMap<>();
+        flattenProperties("", (Map<String, Object>) mappings.get("properties"), fields);
+
+        // Every field the Agent Evaluations UI names in PPL is mapped from index creation, so a new
+        // rollover index or a fresh install can be queried before the first document carries it.
+        final Map<String, Object> uiQueriedFields = new HashMap<>();
+        uiQueriedFields.put("@timestamp", Map.of("type", "date_nanos"));
+        uiQueriedFields.put("eventName", EVENT_NAME_MAPPING);
+        uiQueriedFields.put("traceId", Map.of("type", "keyword", "ignore_above", 32));
+        uiQueriedFields.put("spanId", Map.of("type", "keyword", "ignore_above", 16));
+        uiQueriedFields.put("attributes.error.type", KEYWORD_256);
+        uiQueriedFields.put("attributes.gen_ai.evaluation.name", KEYWORD_256);
+        uiQueriedFields.put("attributes.gen_ai.evaluation.score.label", KEYWORD_256);
+        uiQueriedFields.put("attributes.gen_ai.evaluation.score.value", Map.of("type", "double"));
+        uiQueriedFields.put("attributes.gen_ai.evaluation.explanation", Map.of("type", "text"));
+        uiQueriedFields.put("attributes.gen_ai.agent.name", KEYWORD_256);
+        uiQueriedFields.put("attributes.gen_ai.agent.version", KEYWORD_256);
+        uiQueriedFields.put("attributes.gen_ai.conversation.id", KEYWORD_256);
+        uiQueriedFields.put("attributes.test.suite.name", KEYWORD_256);
+        uiQueriedFields.put("attributes.test.suite.run.id", KEYWORD_256);
+        uiQueriedFields.put("attributes.test.case.id", KEYWORD_256);
+        uiQueriedFields.put("attributes.opensearch.gen_ai.evaluation.level", KEYWORD_256);
+        uiQueriedFields.put("attributes.opensearch.gen_ai.evaluation.score.direction", KEYWORD_256);
+        for (final Map.Entry<String, Object> field : uiQueriedFields.entrySet()) {
+            assertThat(field.getKey(), fields.get(field.getKey()), equalTo(field.getValue()));
+        }
+    }
+
+    private void flattenProperties(final String prefix, final Map<String, Object> properties, final Map<String, Object> out) {
+        for (final Map.Entry<String, Object> entry : properties.entrySet()) {
+            final Map<String, Object> mapping = (Map<String, Object>) entry.getValue();
+            final String path = prefix + entry.getKey();
+            if (mapping.containsKey("properties")) {
+                flattenProperties(path + ".", (Map<String, Object>) mapping.get("properties"), out);
+            } else {
+                out.put(path, mapping);
+            }
+        }
+    }
+
+    private Map<String, Object> getProperties(final Map<String, Object> properties, final String field) {
+        return (Map<String, Object>) ((Map<String, Object>) properties.get(field)).get("properties");
+    }
+
+    private void assertDependencyAttributesMapping(final Map<String, Object> mappings) {
+        final List<Map<String, Object>> dynamicTemplates = (List<Map<String, Object>>) mappings.get("dynamic_templates");
+        final Map<String, Object> dependencyAttributesTemplate = dynamicTemplates.stream()
+                .filter(dynamicTemplate -> dynamicTemplate.containsKey("string_dependency_attributes"))
+                .map(dynamicTemplate -> (Map<String, Object>) dynamicTemplate.get("string_dependency_attributes"))
+                .findFirst()
+                .orElseThrow();
+        assertThat(dependencyAttributesTemplate.get("path_match"), equalTo("*.dependencyAttributes.*"));
+        assertThat(dependencyAttributesTemplate.get("match_mapping_type"), equalTo("string"));
+        final Map<String, Object> mapping = (Map<String, Object>) dependencyAttributesTemplate.get("mapping");
+        assertThat(mapping.get("type"), equalTo("keyword"));
+        final Map<String, Object> fields = (Map<String, Object>) mapping.get("fields");
+        assertThat(fields, equalTo(Map.of("keyword", Map.of("type", "keyword"))));
     }
 
     @Test

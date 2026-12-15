@@ -60,10 +60,34 @@ public class IndexManagerFactoryTests {
     }
 
     @Test
+    public void getIndexManager_TraceAnalyticsRawPlainV2() {
+        final IndexManager indexManager = indexManagerFactory.getIndexManager(
+                IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2, openSearchClient, restHighLevelClient, openSearchSinkConfiguration, templateStrategy);
+        assertThat(indexManager, instanceOf(IndexManager.class));
+    }
+
+    @Test
     public void getIndexManager_TraceAnalyticsServiceMap() {
         final IndexManager indexManager = indexManagerFactory.getIndexManager(
                 IndexType.TRACE_ANALYTICS_SERVICE_MAP, openSearchClient, restHighLevelClient, openSearchSinkConfiguration, templateStrategy);
         assertThat(indexManager, instanceOf(IndexManager.class));
+    }
+
+    @Test
+    public void getIndexManager_GenAIEvaluationPlain_usesIsmPolicyManagement() {
+        final AbstractIndexManager indexManager = indexManagerFactory.getIndexManager(
+                IndexType.GENAI_EVALUATION_PLAIN, openSearchClient, restHighLevelClient, openSearchSinkConfiguration, templateStrategy);
+        assertThat(indexManager, instanceOf(IndexManager.class));
+        assertThat(indexManager.ismPolicyManagementStrategy, instanceOf(IsmPolicyManagement.class));
+    }
+
+    @Test
+    public void getIndexManager_GenAIEvaluationPlain_onServerless_usesNoIsmPolicyManagement() {
+        when(indexConfiguration.getServerless()).thenReturn(true);
+        final AbstractIndexManager indexManager = indexManagerFactory.getIndexManager(
+                IndexType.GENAI_EVALUATION_PLAIN, openSearchClient, restHighLevelClient, openSearchSinkConfiguration, templateStrategy);
+        assertThat(indexManager, instanceOf(IndexManager.class));
+        assertThat(indexManager.ismPolicyManagementStrategy, instanceOf(NoIsmPolicyManagement.class));
     }
 
     @Test

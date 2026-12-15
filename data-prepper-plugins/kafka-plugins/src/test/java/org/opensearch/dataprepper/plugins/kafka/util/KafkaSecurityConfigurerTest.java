@@ -1,6 +1,5 @@
 package org.opensearch.dataprepper.plugins.kafka.util;
 
-import com.amazonaws.services.schemaregistry.deserializers.GlueSchemaRegistryKafkaDeserializer;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -182,15 +181,29 @@ public class KafkaSecurityConfigurerTest {
         assertThat(props.getProperty("bootstrap.servers"), is("localhost:9092"));
         assertThat(props.getProperty("sasl.mechanism"), is("AWS_MSK_IAM"));
         assertThat(props.getProperty("sasl.jaas.config"),
-                is("software.amazon.msk.auth.iam.IAMLoginModule required " +
-                        "awsRoleArn=\"test_sasl_iam_sts_role\" awsStsRegion=\"us-east-2\";"));
+                is("software.amazon.msk.auth.iam.IAMLoginModule required;"));
         assertThat(props.getProperty("security.protocol"), is("SASL_SSL"));
         assertThat(props.getProperty("certificateContent"), is(nullValue()));
         assertThat(props.getProperty("ssl.truststore.location"), is(nullValue()));
         assertThat(props.getProperty("ssl.truststore.password"), is(nullValue()));
         assertThat(props.get("ssl.engine.factory.class"), is(nullValue()));
         assertThat(props.get("sasl.client.callback.handler.class"),
-                is("software.amazon.msk.auth.iam.IAMClientCallbackHandler"));
+                is(MskIamAuthCredentialsCallbackHandler.class.getName()));
+    }
+
+    @Test
+    public void testSetAuthPropertiesBootstrapServersWithSaslIAMRoleAndStsHeaderOverrides() throws IOException {
+        final Properties props = new Properties();
+        final KafkaSourceConfig kafkaSourceConfig =
+                createKafkaSinkConfig("kafka-pipeline-bootstrap-servers-sasl-iam-role-with-headers.yaml");
+        KafkaSecurityConfigurer.setAuthProperties(props, kafkaSourceConfig, null, LOG);
+        assertThat(props.getProperty("bootstrap.servers"), is("localhost:9092"));
+        assertThat(props.getProperty("sasl.mechanism"), is("AWS_MSK_IAM"));
+        assertThat(props.getProperty("security.protocol"), is("SASL_SSL"));
+        assertThat(props.getProperty("sasl.jaas.config"),
+                is("software.amazon.msk.auth.iam.IAMLoginModule required;"));
+        assertThat(props.get("sasl.client.callback.handler.class"),
+                is(MskIamAuthCredentialsCallbackHandler.class.getName()));
     }
 
     @Test
@@ -230,14 +243,14 @@ public class KafkaSecurityConfigurerTest {
         assertThat(props.getProperty("bootstrap.servers"), is(testMSKEndpoint));
         assertThat(props.getProperty("sasl.mechanism"), is("AWS_MSK_IAM"));
         assertThat(props.getProperty("sasl.jaas.config"),
-                is("software.amazon.msk.auth.iam.IAMLoginModule required awsRoleArn=\"sts_role_arn\" awsStsRegion=\"us-east-2\";"));
+                is("software.amazon.msk.auth.iam.IAMLoginModule required;"));
         assertThat(props.getProperty("security.protocol"), is("SASL_SSL"));
         assertThat(props.getProperty("certificateContent"), is(nullValue()));
         assertThat(props.getProperty("ssl.truststore.location"), is(nullValue()));
         assertThat(props.getProperty("ssl.truststore.password"), is(nullValue()));
         assertThat(props.get("ssl.engine.factory.class"), is(nullValue()));
         assertThat(props.get("sasl.client.callback.handler.class"),
-                is("software.amazon.msk.auth.iam.IAMClientCallbackHandler"));
+                is(MskIamAuthCredentialsCallbackHandler.class.getName()));
     }
 
     @Test
@@ -343,10 +356,11 @@ public class KafkaSecurityConfigurerTest {
         when(awsContext.getOrDefault(any(AwsCredentialsConfig.class))).thenReturn(stsAssumeRoleCredentialsProvider);
         when(awsContext.getRegionOrDefault(any(AwsCredentialsConfig.class))).thenReturn(Region.US_EAST_1);
         final KafkaSourceConfig kafkaSourceConfig = createKafkaSinkConfig(filename);
-        final GlueSchemaRegistryKafkaDeserializer glueSchemaRegistryKafkaDeserializer = KafkaSecurityConfigurer
+        final SafeGlueSchemaRegistryKafkaDeserializer glueSchemaRegistryKafkaDeserializer = KafkaSecurityConfigurer
                 .getGlueSerializer(kafkaSourceConfig, awsContext);
         assertThat(glueSchemaRegistryKafkaDeserializer, notNullValue());
-        assertThat(glueSchemaRegistryKafkaDeserializer.getCredentialProvider(),
+        assertThat(glueSchemaRegistryKafkaDeserializer.getGlueSchemaRegistryDeserializationFacade()
+                .getCredentialsProvider(),
                 instanceOf(StsAssumeRoleCredentialsProvider.class));
     }
 
@@ -357,10 +371,11 @@ public class KafkaSecurityConfigurerTest {
         final DefaultCredentialsProvider defaultCredentialsProvider = mock(DefaultCredentialsProvider.class);
         when(awsContext.getOrDefault(any())).thenReturn(defaultCredentialsProvider);
         when(awsContext.getRegionOrDefault(any())).thenReturn(Region.US_EAST_1);
-        final GlueSchemaRegistryKafkaDeserializer glueSchemaRegistryKafkaDeserializer = KafkaSecurityConfigurer
+        final SafeGlueSchemaRegistryKafkaDeserializer glueSchemaRegistryKafkaDeserializer = KafkaSecurityConfigurer
                 .getGlueSerializer(kafkaSourceConfig, awsContext);
         assertThat(glueSchemaRegistryKafkaDeserializer, notNullValue());
-        assertThat(glueSchemaRegistryKafkaDeserializer.getCredentialProvider(),
+        assertThat(glueSchemaRegistryKafkaDeserializer.getGlueSchemaRegistryDeserializationFacade()
+                .getCredentialsProvider(),
                 instanceOf(DefaultCredentialsProvider.class));
         assertThat(glueSchemaRegistryKafkaDeserializer
                 .getGlueSchemaRegistryDeserializationFacade()
@@ -375,10 +390,11 @@ public class KafkaSecurityConfigurerTest {
         final DefaultCredentialsProvider defaultCredentialsProvider = mock(DefaultCredentialsProvider.class);
         when(awsContext.getOrDefault(any())).thenReturn(defaultCredentialsProvider);
         when(awsContext.getRegionOrDefault(any())).thenReturn(Region.US_EAST_1);
-        final GlueSchemaRegistryKafkaDeserializer glueSchemaRegistryKafkaDeserializer = KafkaSecurityConfigurer
+        final SafeGlueSchemaRegistryKafkaDeserializer glueSchemaRegistryKafkaDeserializer = KafkaSecurityConfigurer
                 .getGlueSerializer(kafkaSourceConfig, awsContext);
         assertThat(glueSchemaRegistryKafkaDeserializer, notNullValue());
-        assertThat(glueSchemaRegistryKafkaDeserializer.getCredentialProvider(),
+        assertThat(glueSchemaRegistryKafkaDeserializer.getGlueSchemaRegistryDeserializationFacade()
+                .getCredentialsProvider(),
                 instanceOf(DefaultCredentialsProvider.class));
         assertThat(glueSchemaRegistryKafkaDeserializer
                 .getGlueSchemaRegistryDeserializationFacade()

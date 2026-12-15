@@ -9,6 +9,9 @@
 
 package org.opensearch.dataprepper.model.source.coordinator.enhanced;
 
+import org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStatus;
+import org.opensearch.dataprepper.model.source.coordinator.exceptions.PartitionUpdateException;
+
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -65,6 +68,15 @@ public interface EnhancedSourceCoordinator {
     List<EnhancedSourcePartition> queryAllPartitions(String partitionType);
 
     /**
+     * This method is used to query partitions by status from the coordination store.
+     *
+     * @param partitionType Type of partition
+     * @param status        The status to query for
+     * @return A list of partitions with the given status
+     */
+    List<EnhancedSourcePartition> queryPartitionsByStatus(String partitionType, SourcePartitionStatus status);
+
+    /**
      * This method is used to update progress state for a partition in the coordination store.
      * It will also extend the timeout for ownership.
      *
@@ -74,6 +86,16 @@ public interface EnhancedSourceCoordinator {
      * @throws org.opensearch.dataprepper.model.source.coordinator.exceptions.PartitionUpdateException when the partition was not updated successfully
      */
     <T> void saveProgressStateForPartition(EnhancedSourcePartition<T> partition, Duration ownershipTimeoutRenewal);
+
+    /**
+     * This method extends the ownership lease of a partition. It never writes the progress state.
+     * Callers must not call it concurrently with other updates to the same partition.
+     *
+     * @param partition The partition whose ownership should be renewed.
+     * @throws PartitionUpdateException when the partition was not updated successfully
+     * @since 2.17
+     */
+    void renewPartitionOwnership(EnhancedSourcePartition<?> partition);
 
     /**
      * This method is used to release the lease of a partition in the coordination store.

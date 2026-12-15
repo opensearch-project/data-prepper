@@ -11,6 +11,7 @@ import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.logging.DataPrepperMarkers;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.buffer.Buffer;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.trace.Span;
 import org.opensearch.dataprepper.plugins.otel.codec.OTelProtoCodec;
@@ -86,7 +87,7 @@ public class ArmeriaHttpService {
             if (buffer.isByteBuffer()) {
                 Map<String, ExportTraceServiceRequest> requestsMap = oTelProtoDecoder.splitExportTraceServiceRequestByTraceId(request);
                 for (Map.Entry<String, ExportTraceServiceRequest> entry: requestsMap.entrySet()) {
-                    buffer.writeBytes(entry.getValue().toByteArray(), entry.getKey(), bufferWriteTimeoutInMillis);
+                    buffer.writeBytes(entry.getValue().toByteArray(), entry.getKey(), bufferWriteTimeoutInMillis, EventType.TRACE);
                 }
             } else {
                 final List<Record<Object>> records = spans.stream().map(span -> new Record<Object>(span)).collect(Collectors.toList());
@@ -98,7 +99,7 @@ public class ArmeriaHttpService {
                 return;
             }
 
-            LOG.error("Failed to write the request of size {} due to:", request.toString().length(), e);
+            LOG.error("Failed to write the request of size {} bytes due to:", request.getSerializedSize(), e);
             throw new BufferWriteException(e.getMessage(), e);
         }
 
