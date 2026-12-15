@@ -88,7 +88,7 @@ public class IndexConfiguration {
     public static final String AWS_OPTION = "aws";
     public static final String DOCUMENT_ROOT_KEY = "document_root_key";
     public static final String DOCUMENT_VERSION_EXPRESSION = "document_version";
-    public static final String DROP_VERSION_CONFLICTS = "drop_version_conflicts";
+    public static final String DROP_EXISTING_DOCUMENTS_ON_CREATE = "drop_existing_documents_on_create";
 
     private IndexType indexType;
     private TemplateType templateType;
@@ -132,7 +132,7 @@ public class IndexConfiguration {
 
     private final Integer queryAsyncDocumentLimit;
 
-    private final boolean dropVersionConflicts;
+    private final boolean dropExistingDocumentsOnCreate;
 
     private static final String S3_PREFIX = "s3://";
 
@@ -206,7 +206,7 @@ public class IndexConfiguration {
         this.queryActionOnFound = builder.actionOnFound;
         this.queryDuration = builder.queryDuration;
         this.queryAsyncDocumentLimit = builder.queryAsyncLimit;
-        this.dropVersionConflicts = builder.dropVersionConflicts;
+        this.dropExistingDocumentsOnCreate = builder.dropExistingDocumentsOnCreate;
     }
 
     private void determineIndexType(Builder builder) {
@@ -368,7 +368,7 @@ public class IndexConfiguration {
                 .withIsmPolicyFile(openSearchSinkConfig.getIsmPolicyFile())
                 .withDocumentRootKey(openSearchSinkConfig.getDocumentRootKey())
                 .withDistributionVersion(openSearchSinkConfig.getDistributionVersion())
-                .withDropVersionConflicts(openSearchSinkConfig.isDropVersionConflicts());
+                .withDropExistingDocumentsOnCreate(openSearchSinkConfig.isDropExistingDocumentsOnCreate());
 
         final AwsAuthenticationConfiguration awsConfig = openSearchSinkConfig.getAwsAuthenticationOptions();
         if (awsConfig != null && awsConfig.getSemanticEnrichmentConfig() != null) {
@@ -543,8 +543,8 @@ public class IndexConfiguration {
 
     public Integer getQueryAsyncDocumentLimit() {return queryAsyncDocumentLimit; }
 
-    public boolean getDropVersionConflicts() {
-        return dropVersionConflicts;
+    public boolean getDropExistingDocumentsOnCreate() {
+        return dropExistingDocumentsOnCreate;
     }
 
     /**
@@ -702,7 +702,7 @@ public class IndexConfiguration {
         private SemanticEnrichmentConfig semanticEnrichmentConfig;
         private Integer queryAsyncLimit;
         private String semanticEnrichmentResourceName;
-        private boolean dropVersionConflicts;
+        private boolean dropExistingDocumentsOnCreate;
 
         public Builder withIndexAlias(final String indexAlias) {
             checkArgument(indexAlias != null, "indexAlias cannot be null.");
@@ -961,8 +961,8 @@ public class IndexConfiguration {
             return this;
         }
 
-        public Builder withDropVersionConflicts(final boolean dropVersionConflicts) {
-            this.dropVersionConflicts = dropVersionConflicts;
+        public Builder withDropExistingDocumentsOnCreate(final boolean dropExistingDocumentsOnCreate) {
+            this.dropExistingDocumentsOnCreate = dropExistingDocumentsOnCreate;
             return this;
         }
 

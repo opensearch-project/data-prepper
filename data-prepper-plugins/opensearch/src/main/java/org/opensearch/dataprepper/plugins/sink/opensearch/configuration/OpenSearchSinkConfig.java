@@ -215,8 +215,8 @@ public class OpenSearchSinkConfig {
     private DlqConfiguration dlq;
 
     @Getter
-    @JsonProperty("drop_version_conflicts")
-    private boolean dropVersionConflicts = false;
+    @JsonProperty("drop_existing_documents_on_create")
+    private boolean dropExistingDocumentsOnCreate = false;
 
     @Getter
     @JsonProperty("query_lookup")

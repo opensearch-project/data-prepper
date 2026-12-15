@@ -1103,7 +1103,7 @@ class OpenSearchSinkIT {
         final Map<String, Object> metadata = initializeConfigurationMetadata(null, testIndexAlias, testTemplateFile);
         metadata.put(IndexConfiguration.DOCUMENT_ID_FIELD, testIdField);
         metadata.put(IndexConfiguration.ACTION, OpenSearchBulkActions.CREATE.toString());
-        metadata.put(IndexConfiguration.DROP_VERSION_CONFLICTS, true);
+        metadata.put(IndexConfiguration.DROP_EXISTING_DOCUMENTS_ON_CREATE, true);
         final OpenSearchSinkConfig openSearchSinkConfig = generateOpenSearchSinkConfigByMetadata(metadata);
         final OpenSearchSink sink = createObjectUnderTest(openSearchSinkConfig, true);
 
@@ -1117,7 +1117,7 @@ class OpenSearchSinkIT {
         assertThat(retSources.size(), equalTo(1));
 
         // Second create with same ID: should trigger 409 version_conflict_engine_exception
-        // but should NOT be counted as a document error or sent to DLQ (drop_version_conflicts=true)
+        // but should NOT be counted as a document error or sent to DLQ (drop_existing_documents_on_create=true)
         final List<Record<Event>> secondCreateRecords = Collections.singletonList(
                 jsonStringToRecord(generateCustomRecordJson2(testIdField, testId, "data", "duplicate")));
         sink.output(secondCreateRecords);
@@ -1143,7 +1143,7 @@ class OpenSearchSinkIT {
 
     @Test
     @Timeout(value = 50, unit = TimeUnit.SECONDS)
-    void testOpenSearchBulkActionsCreate_DocumentAlreadyExists_CountsAsErrorWhenDropVersionConflictsDisabled() throws IOException, InterruptedException {
+    void testOpenSearchBulkActionsCreate_DocumentAlreadyExists_CountsAsErrorWhenDropExistingDocumentsOnCreateDisabled() throws IOException, InterruptedException {
         final String testIndexAlias = "test-create-conflict-error-alias";
         final String testTemplateFile = Objects.requireNonNull(
                 getClass().getClassLoader().getResource(TEST_TEMPLATE_V1_FILE)).getFile();
@@ -1166,7 +1166,7 @@ class OpenSearchSinkIT {
         assertThat(retSources.size(), equalTo(1));
 
         // Second create with same ID: should trigger 409 version_conflict_engine_exception
-        // Without drop_version_conflicts, this SHOULD be counted as a document error
+        // Without drop_existing_documents_on_create, this SHOULD be counted as a document error
         final List<Record<Event>> secondCreateRecords = Collections.singletonList(
                 jsonStringToRecord(generateCustomRecordJson2(testIdField, testId, "data", "duplicate")));
         sink.output(secondCreateRecords);

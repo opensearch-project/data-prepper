@@ -139,7 +139,7 @@ public final class BulkRetryStrategy {
     private final Counter documentsDuplicates;
     private final ExistingDocumentQueryManager existingDocumentQueryManager;
     private final boolean isExternalVersioning;
-    private final boolean dropVersionConflicts;
+    private final boolean dropExistingDocumentsOnCreate;
     private final TimeSeriesIndex timeSeriesIndex;
     private static final Logger LOG = LoggerFactory.getLogger(BulkRetryStrategy.class);
 
@@ -174,11 +174,11 @@ public final class BulkRetryStrategy {
                              final String pluginName,
                              final ExistingDocumentQueryManager existingDocumentQueryManager,
                              final boolean isExternalVersioning,
-                             final boolean dropVersionConflicts,
+                             final boolean dropExistingDocumentsOnCreate,
                              final TimeSeriesIndex timeSeriesIndex) {
         this.existingDocumentQueryManager = existingDocumentQueryManager;
         this.isExternalVersioning = isExternalVersioning;
-        this.dropVersionConflicts = dropVersionConflicts;
+        this.dropExistingDocumentsOnCreate = dropExistingDocumentsOnCreate;
         this.timeSeriesIndex = timeSeriesIndex;
         this.requestFunction = requestFunction;
         this.logFailure = logFailure;
@@ -357,7 +357,7 @@ public final class BulkRetryStrategy {
             for (final BulkResponseItem bulkItemResponse : bulkResponse.items()) {
                 if(isItemInError(bulkItemResponse)) {
                     final ErrorCause error = bulkItemResponse.error();
-                    if (shouldDropVersionConflict(error)) {
+                    if (shouldDropVersionConflict(bulkItemResponse)) {
                         continue;
                     }
                     LOG.warn("index = {}, operation = {}, status = {}, error = {}", bulkItemResponse.index(), bulkItemResponse.operationType(), bulkItemResponse.status(), error != null ? error.reason() : "");
@@ -450,7 +450,7 @@ public final class BulkRetryStrategy {
 
                     if (canRetryItem(bulkItemResponse, attemptNumber)) {
                         requestToReissue.addOperation(bulkOperation);
-                    } else if (shouldDropVersionConflict(bulkItemResponse.error())) {
+                    } else if (shouldDropVersionConflict(bulkItemResponse)) {
                         documentsVersionConflictErrors.increment();
                         LOG.debug("Index: {}, Received version conflict from OpenSearch: {}", bulkItemResponse.index(), bulkItemResponse.error().reason());
                         bulkOperation.releaseEventHandle(true);
@@ -489,7 +489,7 @@ public final class BulkRetryStrategy {
             final BulkResponseItem bulkItemResponse = itemResponses.get(i);
             final BulkOperationWrapper bulkOperation = accumulatingBulkRequest.getOperationAt(i);
             if (isItemInError(bulkItemResponse)) {
-                if (shouldDropVersionConflict(bulkItemResponse.error())) {
+                if (shouldDropVersionConflict(bulkItemResponse)) {
                     documentsVersionConflictErrors.increment();
                     LOG.debug("Index: {}, Received version conflict from OpenSearch: {}", bulkOperation.getIndex(), bulkItemResponse.error().reason());
                     bulkOperation.releaseEventHandle(true);
@@ -560,13 +560,18 @@ public final class BulkRetryStrategy {
      *
      * A version conflict is dropped when:
      * 1. External versioning is used - conflicts indicate the document already has a newer version
-     * 2. The drop_version_conflicts configuration option is enabled
+     * 2. The operation is a create, the document already exists, and drop_existing_documents_on_create is enabled
      */
-    private boolean shouldDropVersionConflict(final ErrorCause error) {
+    private boolean shouldDropVersionConflict(final BulkResponseItem bulkItemResponse) {
+        final ErrorCause error = bulkItemResponse.error();
         if (error == null || !VERSION_CONFLICT_EXCEPTION_TYPE.equals(error.type())) {
             return false;
         }
 
-        return isExternalVersioning || dropVersionConflicts;
+        if (isExternalVersioning) {
+            return true;
+        }
+
+        return dropExistingDocumentsOnCreate && bulkItemResponse.operationType() == OperationType.Create;
     }
 }
