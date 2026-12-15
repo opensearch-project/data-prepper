@@ -15,6 +15,7 @@ import org.apache.kafka.clients.producer.Callback;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.header.Header;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,7 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.opensearch.dataprepper.expression.ExpressionEvaluator;
 import org.opensearch.dataprepper.model.event.Event;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.event.JacksonEvent;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.plugins.kafka.configuration.KafkaProducerConfig;
@@ -38,10 +40,15 @@ import org.opensearch.dataprepper.plugins.kafka.util.KafkaTopicProducerMetrics;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -127,6 +134,51 @@ public class KafkaCustomProducerTest {
         assertEquals(recordArgumentCaptor.getValue().key(), key);
         verify(produceDataPreparationTimer).record(anyLong(), eq(TimeUnit.MILLISECONDS));
         verifyNoInteractions(numberOfRecordSendErrors);
+    }
+
+    @Test
+    public void produceRawData_with_eventType_adds_event_type_header() throws Exception {
+        final Timer produceDataPreparationTimer = mock(Timer.class);
+        when(kafkaTopicProducerMetrics.getProduceDataPreparationTimer()).thenReturn(produceDataPreparationTimer);
+
+        when(kafkaSinkConfig.getSerdeFormat()).thenReturn("plaintext");
+        KafkaProducer kafkaProducer = mock(KafkaProducer.class);
+        producer = new KafkaCustomProducer(kafkaProducer, kafkaSinkConfig, dlqSink, mock(ExpressionEvaluator.class),
+                null, kafkaTopicProducerMetrics, schemaService);
+        when(kafkaTopicProducerMetrics.getNumberOfRawDataSendErrors()).thenReturn(numberOfRawDataSendErrors);
+        Future f = mock(Future.class);
+        when(kafkaProducer.send(any(ProducerRecord.class), any(Callback.class))).thenReturn(f);
+        final String key = UUID.randomUUID().toString();
+        final byte[] byteData = record.getData().toJsonString().getBytes();
+        producer.produceRawData(byteData, key, EventType.TRACE);
+        final ArgumentCaptor<ProducerRecord> recordArgumentCaptor = ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(kafkaProducer).send(recordArgumentCaptor.capture(), any(Callback.class));
+        assertEquals(recordArgumentCaptor.getValue().topic(), kafkaSinkConfig.getTopic().getName());
+        assertArrayEquals((byte[]) recordArgumentCaptor.getValue().value(), byteData);
+        assertEquals(recordArgumentCaptor.getValue().key(), key);
+        final Header eventTypeHeader = recordArgumentCaptor.getValue().headers().lastHeader(KafkaCustomProducer.EVENT_TYPE_HEADER_KEY);
+        assertThat(eventTypeHeader, notNullValue());
+        assertThat(new String(eventTypeHeader.value(), StandardCharsets.UTF_8), equalTo(EventType.TRACE.toString()));
+    }
+
+    @Test
+    public void produceRawData_without_eventType_does_not_add_event_type_header() throws Exception {
+        final Timer produceDataPreparationTimer = mock(Timer.class);
+        when(kafkaTopicProducerMetrics.getProduceDataPreparationTimer()).thenReturn(produceDataPreparationTimer);
+
+        when(kafkaSinkConfig.getSerdeFormat()).thenReturn("plaintext");
+        KafkaProducer kafkaProducer = mock(KafkaProducer.class);
+        producer = new KafkaCustomProducer(kafkaProducer, kafkaSinkConfig, dlqSink, mock(ExpressionEvaluator.class),
+                null, kafkaTopicProducerMetrics, schemaService);
+        when(kafkaTopicProducerMetrics.getNumberOfRawDataSendErrors()).thenReturn(numberOfRawDataSendErrors);
+        Future f = mock(Future.class);
+        when(kafkaProducer.send(any(ProducerRecord.class), any(Callback.class))).thenReturn(f);
+        final String key = UUID.randomUUID().toString();
+        final byte[] byteData = record.getData().toJsonString().getBytes();
+        producer.produceRawData(byteData, key);
+        final ArgumentCaptor<ProducerRecord> recordArgumentCaptor = ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(kafkaProducer).send(recordArgumentCaptor.capture(), any(Callback.class));
+        assertThat(recordArgumentCaptor.getValue().headers().lastHeader(KafkaCustomProducer.EVENT_TYPE_HEADER_KEY), nullValue());
     }
 
     @Test

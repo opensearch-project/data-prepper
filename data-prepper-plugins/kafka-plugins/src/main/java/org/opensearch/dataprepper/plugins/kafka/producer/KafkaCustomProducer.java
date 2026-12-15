@@ -23,6 +23,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.opensearch.dataprepper.expression.ExpressionEvaluator;
 import org.opensearch.dataprepper.model.event.Event;
 import org.opensearch.dataprepper.model.event.EventHandle;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.log.JacksonLog;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.plugins.codec.CompressionOption;
@@ -38,6 +39,7 @@ import org.slf4j.LoggerFactory;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.LinkedList;
 import java.util.Map;
@@ -54,6 +56,8 @@ import java.util.concurrent.TimeUnit;
 public class KafkaCustomProducer<T> {
 
     private static final Logger LOG = LoggerFactory.getLogger(KafkaCustomProducer.class);
+
+    public static final String EVENT_TYPE_HEADER_KEY = "data_prepper_event_type";
 
     private final KafkaProducer<String, T> producer;
 
@@ -117,7 +121,11 @@ public class KafkaCustomProducer<T> {
         return topicMetrics;
     }
 
-    public void produceRawData(final byte[] bytes, final String key) throws Exception{
+    public void produceRawData(final byte[] bytes, final String key) throws Exception {
+        produceRawData(bytes, key, null);
+    }
+
+    public void produceRawData(final byte[] bytes, final String key, final EventType eventType) throws Exception {
         try {
             long startPreparationTime = System.currentTimeMillis();
             ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
@@ -126,7 +134,7 @@ public class KafkaCustomProducer<T> {
             compressedOutputStream.close();
 
             topicMetrics.getProduceDataPreparationTimer().record(System.currentTimeMillis() - startPreparationTime, TimeUnit.MILLISECONDS);
-            send(topicName, key, byteArrayOutputStream.toByteArray()).get();
+            send(topicName, key, byteArrayOutputStream.toByteArray(), eventType).get();
 
             topicMetrics.update(producer);
         } catch (Exception e) {
@@ -210,9 +218,17 @@ public class KafkaCustomProducer<T> {
     }
 
     Future send(final String topicName, String key, final Object record) throws Exception {
+        return send(topicName, key, record, null);
+    }
+
+    Future send(final String topicName, String key, final Object record, final EventType eventType) throws Exception {
         ProducerRecord producerRecord = Objects.isNull(key) ?
             new ProducerRecord(topicName, record) :
             new ProducerRecord(topicName, key, record);
+
+        if (eventType != null) {
+            producerRecord.headers().add(EVENT_TYPE_HEADER_KEY, eventType.toString().getBytes(StandardCharsets.UTF_8));
+        }
 
         return producer.send(producerRecord, callBack(record));
     }

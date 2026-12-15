@@ -58,6 +58,7 @@ import org.opensearch.dataprepper.plugins.buffer.blockingbuffer.BlockingBuffer;
 import org.opensearch.dataprepper.plugins.certificate.CertificateProvider;
 import org.opensearch.dataprepper.plugins.certificate.model.Certificate;
 import org.opensearch.dataprepper.plugins.codec.CompressionOption;
+import org.opensearch.dataprepper.plugins.otel.codec.OTLPDecoder;
 import org.opensearch.dataprepper.plugins.server.HealthGrpcService;
 import org.opensearch.dataprepper.plugins.server.RetryInfoConfig;
 import org.opensearch.dataprepper.plugins.source.otlp.certificate.CertificateProviderFactory;
@@ -280,6 +281,11 @@ class OTLPSourceTest {
                 when(pipelineDescription.getPipelineName()).thenReturn(TEST_PIPELINE_NAME);
                 SOURCE = new OTLPSource(otlpSourceConfig, pluginMetrics, pluginFactory,
                                 pipelineDescription);
+        }
+
+        @Test
+        void getDecoder_returns_OTLPDecoder() {
+                assertThat(SOURCE.getDecoder(), instanceOf(OTLPDecoder.class));
         }
 
         @Test

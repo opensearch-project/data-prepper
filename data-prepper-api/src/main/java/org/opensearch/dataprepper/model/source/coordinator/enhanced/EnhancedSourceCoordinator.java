@@ -9,6 +9,7 @@
 
 package org.opensearch.dataprepper.model.source.coordinator.enhanced;
 
+import org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStatus;
 import org.opensearch.dataprepper.model.source.coordinator.exceptions.PartitionUpdateException;
 
 import java.time.Duration;
@@ -65,6 +66,15 @@ public interface EnhancedSourceCoordinator {
      * @return A list of all partitionType partitions
      */
     List<EnhancedSourcePartition> queryAllPartitions(String partitionType);
+
+    /**
+     * This method is used to query partitions by status from the coordination store.
+     *
+     * @param partitionType Type of partition
+     * @param status        The status to query for
+     * @return A list of partitions with the given status
+     */
+    List<EnhancedSourcePartition> queryPartitionsByStatus(String partitionType, SourcePartitionStatus status);
 
     /**
      * This method is used to update progress state for a partition in the coordination store.

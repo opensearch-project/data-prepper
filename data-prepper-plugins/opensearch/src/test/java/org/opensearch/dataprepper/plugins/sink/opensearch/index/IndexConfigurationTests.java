@@ -196,6 +196,26 @@ public class IndexConfigurationTests {
         assertThrows(InvalidPluginConfigurationException.class, builder::build);
     }
 
+    @Test
+    public void testReadIndexConfigWithIndexTypeOverride() throws JsonProcessingException {
+        final Map<String, Object> metadata = initializeConfigMetaData(
+                IndexType.TRACE_ANALYTICS_RAW_PLAIN.getValue(), null, null, null, null, null, null);
+        metadata.put(TEMPLATE_TYPE, TemplateType.V1.getTypeName());
+        final OpenSearchSinkConfig openSearchSinkConfig = getOpenSearchSinkConfig(metadata);
+
+        final IndexConfiguration v2 = IndexConfiguration.readIndexConfig(openSearchSinkConfig, null, IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2);
+        assertThat(v2.getIndexType(), equalTo(IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2));
+        assertThat(v2.getIndexAlias(), equalTo("otel-v2-apm-span"));
+        assertThat(v2.getTemplateType(), equalTo(TemplateType.INDEX_TEMPLATE));
+        assertThat(v2.getIndexTemplate().get(COMPOSED_OF),
+                equalTo(List.of("otel-v2-apm-span-plain", "otel-v2-apm-span-nested-keyword")));
+
+        final IndexConfiguration configured = IndexConfiguration.readIndexConfig(openSearchSinkConfig, null, null);
+        assertThat(configured.getIndexType(), equalTo(IndexType.TRACE_ANALYTICS_RAW_PLAIN));
+        assertThat(configured.getIndexAlias(), equalTo("otel-v1-apm-span"));
+        assertThat(configured.getTemplateType(), equalTo(TemplateType.V1));
+    }
+
     @ParameterizedTest
     @EnumSource(value = IndexType.class, names = {"TRACE_ANALYTICS_RAW_PLAIN_V2", "GENAI_EVALUATION_PLAIN"}, mode = EnumSource.Mode.EXCLUDE)
     public void testOtherIndexTypesHaveNoManagedComponentTemplates(final IndexType indexType) {
@@ -301,8 +321,11 @@ public class IndexConfigurationTests {
         final IndexConfiguration indexConfiguration = new IndexConfiguration.Builder().withIndexType(
                 IndexType.OTEL_APM_SERVICE_MAP.getValue()).build();
         final Map<String, Object> indexTemplate = indexConfiguration.getIndexTemplate();
-        assertThat(indexTemplate.get("version"), equalTo(1));
+        // Version 2: platform keys (*.keyAttributes.*) mapped as keyword; bumped so upgrades apply it.
+        assertThat(indexTemplate.get("version"), equalTo(2));
         assertDependencyAttributesMapping((Map<String, Object>) indexTemplate.get("mappings"));
+        assertKeywordDynamicTemplate((Map<String, Object>) indexTemplate.get("mappings"),
+                "string_key_attributes", "*.keyAttributes.*");
     }
 
     @Test
@@ -312,9 +335,25 @@ public class IndexConfigurationTests {
                 .withTemplateType(TemplateType.INDEX_TEMPLATE.getTypeName())
                 .build();
         final Map<String, Object> indexTemplate = indexConfiguration.getIndexTemplate();
-        assertThat(indexTemplate.get("version"), equalTo(1));
+        assertThat(indexTemplate.get("version"), equalTo(2));
         final Map<String, Object> template = (Map<String, Object>) indexTemplate.get("template");
         assertDependencyAttributesMapping((Map<String, Object>) template.get("mappings"));
+        assertKeywordDynamicTemplate((Map<String, Object>) template.get("mappings"),
+                "string_key_attributes", "*.keyAttributes.*");
+    }
+
+    private void assertKeywordDynamicTemplate(final Map<String, Object> mappings, final String name,
+                                              final String pathMatch) {
+        final List<Map<String, Object>> dynamicTemplates = (List<Map<String, Object>>) mappings.get("dynamic_templates");
+        final Map<String, Object> dynamicTemplate = dynamicTemplates.stream()
+                .filter(t -> t.containsKey(name))
+                .map(t -> (Map<String, Object>) t.get(name))
+                .findFirst()
+                .orElseThrow();
+        assertThat(dynamicTemplate.get("path_match"), equalTo(pathMatch));
+        final Map<String, Object> mapping = (Map<String, Object>) dynamicTemplate.get("mapping");
+        assertThat(mapping.get("type"), equalTo("keyword"));
+        assertThat(mapping.get("fields"), equalTo(Map.of("keyword", Map.of("type", "keyword"))));
     }
 
     @Test

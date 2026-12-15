@@ -38,6 +38,7 @@ import org.opensearch.dataprepper.exceptions.BadRequestException;
 import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.buffer.Buffer;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.buffer.SizeOverflowException;
 import org.opensearch.dataprepper.model.configuration.PluginSetting;
 import org.opensearch.dataprepper.model.record.Record;
@@ -62,6 +63,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -200,7 +202,7 @@ public class OTelTraceGrpcServiceTest {
             objectUnderTest.export(SUCCESS_REQUEST, responseObserver);
         }
 
-        verify(buffer, times(1)).writeBytes(bytesCaptor.capture(), anyString(), anyInt());
+        verify(buffer, times(1)).writeBytes(bytesCaptor.capture(), anyString(), anyInt(), eq(EventType.TRACE));
         verify(responseObserver, times(1)).onNext(ExportTraceServiceResponse.newBuilder().build());
         verify(responseObserver, times(1)).onCompleted();
         verify(requestsReceivedCounter, times(1)).increment();
@@ -212,6 +214,27 @@ public class OTelTraceGrpcServiceTest {
 
         final byte[] capturedBytes = (byte[]) bytesCaptor.getValue();
         assertThat(capturedBytes.length, equalTo(SUCCESS_REQUEST.toByteArray().length));
+    }
+
+    @ParameterizedTest
+    @MethodSource("getDecoderArguments")
+    public void export_Success_with_ByteBuffer_and_split_disabled_writes_whole_request(OTelProtoCodec.OTelProtoDecoder decoder) throws Exception {
+        when(buffer.isByteBuffer()).thenReturn(true);
+        objectUnderTest = new OTelTraceGrpcService(
+                bufferWriteTimeoutInMillis, decoder, buffer, mockPluginMetrics, null, false);
+
+        try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
+            mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
+            objectUnderTest.export(SUCCESS_REQUEST, responseObserver);
+        }
+
+        verify(buffer, times(1)).writeBytes(bytesCaptor.capture(), eq(null), anyInt(), eq(EventType.TRACE));
+        verify(responseObserver, times(1)).onNext(ExportTraceServiceResponse.newBuilder().build());
+        verify(responseObserver, times(1)).onCompleted();
+        verify(successRequestsCounter, times(1)).increment();
+
+        final byte[] capturedBytes = (byte[]) bytesCaptor.getValue();
+        assertThat(capturedBytes, equalTo(SUCCESS_REQUEST.toByteArray()));
     }
 
     @ParameterizedTest

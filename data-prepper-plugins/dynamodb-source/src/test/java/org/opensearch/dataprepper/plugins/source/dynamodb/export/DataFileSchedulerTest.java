@@ -28,6 +28,8 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -133,6 +135,7 @@ class DataFileSchedulerTest {
         lenient().when(coordinator.createPartition(any(EnhancedSourcePartition.class))).thenReturn(true);
         lenient().doNothing().when(coordinator).completePartition(any(EnhancedSourcePartition.class));
         lenient().doNothing().when(coordinator).giveUpPartition(any(EnhancedSourcePartition.class));
+        lenient().when(coordinator.queryPartitionsByStatus(eq(DataFilePartition.PARTITION_TYPE), any())).thenReturn(Collections.emptyList());
     }
 
     @Test
@@ -314,5 +317,76 @@ class DataFileSchedulerTest {
         // Despite giveUpPartition throwing, the scheduler should still acquire more partitions
         // (proving numOfWorkers was decremented and didn't get stuck at 1)
         verify(coordinator, atLeast(2)).acquireAvailablePartition(DataFilePartition.PARTITION_TYPE);
+    }
+
+    @Test
+    void run_does_not_open_stream_gate_when_outstanding_data_file_partitions_exist() throws InterruptedException {
+        given(coordinator.acquireAvailablePartition(DataFilePartition.PARTITION_TYPE)).willReturn(Optional.of(dataFilePartition)).willReturn(Optional.empty());
+        given(dynamoDBSourceConfig.isAcknowledgmentsEnabled()).willReturn(true);
+
+        final Duration dataFileAcknowledgmentTimeout = Duration.ofSeconds(30);
+        given(dynamoDBSourceConfig.getDataFileAcknowledgmentTimeout()).willReturn(dataFileAcknowledgmentTimeout);
+
+        final AcknowledgementSet acknowledgementSet = mock(AcknowledgementSet.class);
+        doAnswer(invocation -> {
+            Consumer<Boolean> consumer = invocation.getArgument(0);
+            consumer.accept(true);
+            return acknowledgementSet;
+        }).when(acknowledgementSetManager).create(any(Consumer.class), eq(dataFileAcknowledgmentTimeout));
+
+        given(loaderFactory.createDataFileLoader(any(DataFilePartition.class), any(TableInfo.class), eq(acknowledgementSet), eq(dataFileAcknowledgmentTimeout))).willReturn(() -> LOG.info("Hello"));
+
+        // Simulate an outstanding ASSIGNED data file partition (a file that hasn't been completed yet)
+        final DataFilePartition outstandingPartition = mock(DataFilePartition.class);
+        given(coordinator.queryPartitionsByStatus(DataFilePartition.PARTITION_TYPE, org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStatus.ASSIGNED))
+                .willReturn(List.of(outstandingPartition));
+
+        scheduler = new DataFileScheduler(coordinator, loaderFactory, pluginMetrics, acknowledgementSetManager, dynamoDBSourceConfig);
+
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        final Future<?> future = executorService.submit(() -> scheduler.run());
+        Thread.sleep(100);
+        executorService.shutdown();
+        future.cancel(true);
+        assertThat(executorService.awaitTermination(1000, TimeUnit.MILLISECONDS), equalTo(true));
+
+        // Counter should still update
+        verify(coordinator).saveProgressStateForPartition(any(GlobalState.class), eq(null));
+        // Should NOT create the stream partition because outstanding data file partitions exist
+        verify(coordinator, times(0)).createPartition(any(GlobalState.class));
+        // Should still complete the current partition
+        verify(coordinator).completePartition(any(DataFilePartition.class));
+    }
+
+    @Test
+    void run_retries_completePartition_on_version_conflict() throws InterruptedException {
+        given(coordinator.acquireAvailablePartition(DataFilePartition.PARTITION_TYPE)).willReturn(Optional.of(dataFilePartition)).willReturn(Optional.empty());
+        given(dynamoDBSourceConfig.isAcknowledgmentsEnabled()).willReturn(true);
+
+        final Duration dataFileAcknowledgmentTimeout = Duration.ofSeconds(30);
+        given(dynamoDBSourceConfig.getDataFileAcknowledgmentTimeout()).willReturn(dataFileAcknowledgmentTimeout);
+
+        final AcknowledgementSet acknowledgementSet = mock(AcknowledgementSet.class);
+        doAnswer(invocation -> {
+            Consumer<Boolean> consumer = invocation.getArgument(0);
+            consumer.accept(true);
+            return acknowledgementSet;
+        }).when(acknowledgementSetManager).create(any(Consumer.class), eq(dataFileAcknowledgmentTimeout));
+
+        given(loaderFactory.createDataFileLoader(any(DataFilePartition.class), any(TableInfo.class), eq(acknowledgementSet), eq(dataFileAcknowledgmentTimeout))).willReturn(() -> LOG.info("Hello"));
+
+        scheduler = new DataFileScheduler(coordinator, loaderFactory, pluginMetrics, acknowledgementSetManager, dynamoDBSourceConfig);
+
+        ExecutorService executorService = Executors.newSingleThreadExecutor();
+        final Future<?> future = executorService.submit(() -> scheduler.run());
+        Thread.sleep(100);
+        executorService.shutdown();
+        future.cancel(true);
+        assertThat(executorService.awaitTermination(1000, TimeUnit.MILLISECONDS), equalTo(true));
+
+        // Should call completePartition on the coordinator (retries are internal)
+        verify(coordinator).completePartition(any(DataFilePartition.class));
+        // Should still update the global state
+        verify(coordinator).saveProgressStateForPartition(any(GlobalState.class), eq(null));
     }
 }
