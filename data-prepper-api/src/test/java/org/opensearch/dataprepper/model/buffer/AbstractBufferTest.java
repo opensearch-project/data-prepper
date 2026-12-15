@@ -19,6 +19,7 @@ import org.opensearch.dataprepper.model.CheckpointState;
 import org.opensearch.dataprepper.model.configuration.PluginSetting;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.event.Event;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.event.JacksonEvent;
 import org.opensearch.dataprepper.model.pipeline.HeadlessPipeline;
 
@@ -41,6 +42,8 @@ import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.hamcrest.CoreMatchers.sameInstance;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -220,6 +223,17 @@ public class AbstractBufferTest {
         final AbstractBuffer<Record<String>> abstractBuffer = new AbstractBufferTimeoutImpl(testPluginSetting);
         byte[] bytes = new byte[2];
         assertThrows(UnsupportedOperationException.class, () -> abstractBuffer.writeBytes(bytes, "", 10));
+    }
+
+    @Test
+    void writeBytes_with_eventType_calls_doWriteBytes_without_eventType_by_default() throws Exception {
+        final AbstractBuffer<Record<String>> abstractBuffer = spy(new AbstractBufferWithDoWriteBytes(testPluginSetting));
+        final byte[] bytes = new byte[2];
+        final String key = UUID.randomUUID().toString();
+
+        abstractBuffer.writeBytes(bytes, key, 1_000, EventType.LOG);
+
+        verify(abstractBuffer).doWriteBytes(bytes, key, 1_000);
     }
 
     @Test

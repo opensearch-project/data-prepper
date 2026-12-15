@@ -34,6 +34,7 @@ import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
 import org.opensearch.dataprepper.model.buffer.Buffer;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.configuration.PluginSetting;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.event.Event;
@@ -308,7 +309,7 @@ public class OTelMetricsGrpcServiceTest {
             sut.export(METRICS_REQUEST, responseObserver);
         }
 
-        verify(buffer, times(1)).writeBytes(bytesCaptor.capture(), eq(null), anyInt());
+        verify(buffer, times(1)).writeBytes(bytesCaptor.capture(), eq(null), anyInt(), eq(EventType.METRIC));
         verify(responseObserver, times(1)).onNext(ExportMetricsServiceResponse.newBuilder().build());
         verify(responseObserver, times(1)).onCompleted();
         verify(requestsReceivedCounter, times(1)).increment();
@@ -371,11 +372,11 @@ public class OTelMetricsGrpcServiceTest {
             mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
             sut.export(METRIC_REQUEST, responseObserver);
         }
-        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_GAUGE_METRIC_NAME), anyInt());
-        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SUM_METRIC_NAME), anyInt());
-        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SUMMARY_METRIC_NAME), anyInt());
-        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_HISTOGRAM_METRIC_NAME), anyInt());
-        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_EXPONENTIAL_HISTOGRAM_METRIC_NAME), anyInt());
+        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_GAUGE_METRIC_NAME), anyInt(), eq(EventType.METRIC));
+        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SUM_METRIC_NAME), anyInt(), eq(EventType.METRIC));
+        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SUMMARY_METRIC_NAME), anyInt(), eq(EventType.METRIC));
+        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_HISTOGRAM_METRIC_NAME), anyInt(), eq(EventType.METRIC));
+        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_EXPONENTIAL_HISTOGRAM_METRIC_NAME), anyInt(), eq(EventType.METRIC));
     }
 
 
@@ -390,11 +391,11 @@ public class OTelMetricsGrpcServiceTest {
             mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
             sut.export(METRIC_REQUEST, responseObserver);
         }
-        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SERVICE_NAME1+":"+TEST_GAUGE_METRIC_NAME), anyInt());
-        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SERVICE_NAME1+":"+TEST_SUM_METRIC_NAME), anyInt());
-        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SERVICE_NAME2+":"+TEST_SUMMARY_METRIC_NAME), anyInt());
-        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SERVICE_NAME2+":"+TEST_HISTOGRAM_METRIC_NAME), anyInt());
-        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SERVICE_NAME2+":"+TEST_EXPONENTIAL_HISTOGRAM_METRIC_NAME), anyInt());
+        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SERVICE_NAME1+":"+TEST_GAUGE_METRIC_NAME), anyInt(), eq(EventType.METRIC));
+        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SERVICE_NAME1+":"+TEST_SUM_METRIC_NAME), anyInt(), eq(EventType.METRIC));
+        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SERVICE_NAME2+":"+TEST_SUMMARY_METRIC_NAME), anyInt(), eq(EventType.METRIC));
+        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SERVICE_NAME2+":"+TEST_HISTOGRAM_METRIC_NAME), anyInt(), eq(EventType.METRIC));
+        verify(buffer, times(1)).writeBytes(byteBufferRecordCaptor.capture(), eq(TEST_SERVICE_NAME2+":"+TEST_EXPONENTIAL_HISTOGRAM_METRIC_NAME), anyInt(), eq(EventType.METRIC));
     }
 
     @Test

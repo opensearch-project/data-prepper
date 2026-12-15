@@ -26,10 +26,9 @@ public class DynamicIndexManager extends AbstractIndexManager {
 
     private Cache<String, IndexManager> indexManagerCache;
     final int CACHE_EXPIRE_AFTER_ACCESS_TIME_MINUTES = 30;
-    final int APPROXIMATE_INDEX_MANAGER_SIZE = 32;
+    static final long MAX_CACHED_INDEX_MANAGERS = 1024;
     private static final String INVALID_INDEX_CHARACTERS = "[:\\\"*+/\\\\|?#><]";
     private static final Pattern INVALID_REGEX_CHARACTERS_PATTERN = Pattern.compile(INVALID_INDEX_CHARACTERS);
-    private final long cacheSizeInKB = 1024;
     protected RestHighLevelClient restHighLevelClient;
     protected OpenSearchClient openSearchClient;
     protected OpenSearchSinkConfiguration openSearchSinkConfiguration;
@@ -56,12 +55,11 @@ public class DynamicIndexManager extends AbstractIndexManager {
         this.restHighLevelClient = restHighLevelClient;
         this.openSearchSinkConfiguration = openSearchSinkConfiguration;
         this.clusterSettingsParser = clusterSettingsParser;
-        Caffeine<String, IndexManager> cacheBuilder = Caffeine.newBuilder()
+        this.indexManagerCache = Caffeine.newBuilder()
                         .recordStats()
-                        .maximumWeight(cacheSizeInKB)
+                        .maximumSize(MAX_CACHED_INDEX_MANAGERS)
                         .expireAfterAccess(CACHE_EXPIRE_AFTER_ACCESS_TIME_MINUTES, TimeUnit.MINUTES)
-                        .weigher((k, v) -> APPROXIMATE_INDEX_MANAGER_SIZE);
-        this.indexManagerCache = cacheBuilder.build();
+                        .build();
         checkNotNull(indexManagerCache);
     }
 
