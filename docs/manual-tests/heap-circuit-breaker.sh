@@ -450,15 +450,6 @@ logger.plugins.name = org.opensearch.dataprepper.plugins
 logger.plugins.level = info
 logger.pfservice.name = org.opensearch.dataprepper.core.peerforwarder.server
 logger.pfservice.level = debug
-# "Installing circuit-breaker HTTP decorator" is logged at DEBUG.
-logger.createserver.name = org.opensearch.dataprepper.plugins.server.CreateServer
-logger.createserver.level = debug
-logger.otellogs.name = org.opensearch.dataprepper.plugins.source.otellogs.OTelLogsSource
-logger.otellogs.level = debug
-logger.oteltrace.name = org.opensearch.dataprepper.plugins.source.oteltrace.OTelTraceSource
-logger.oteltrace.level = debug
-logger.otelmetrics.name = org.opensearch.dataprepper.plugins.source.otelmetrics.OTelMetricsSource
-logger.otelmetrics.level = debug
 PROPS
 }
 
@@ -545,15 +536,24 @@ phase_calibrate_dp3() {
 
 phase_check_startup() {
     section "Startup checks"
-    local n line logs
-    for n in "${NODES[@]}"; do
+    local i n line logs rejected
+    for i in "${!NODES[@]}"; do
+        n="${NODES[$i]}"
         logs="$(docker logs "$(container "$n")" 2>&1)"
         line="$(printf '%s\n' "$logs" | grep -oE 'Circuit breaker heap open threshold is [0-9.]+ MiB \([0-9]+ bytes\), close threshold is [0-9.]+ MiB \([0-9]+ bytes\)' | tail -1 || true)"
         if [[ -n "$line" ]]; then pass "$n: $line"; else fail "$n: breaker thresholds missing from the startup log."; fi
-        if printf '%s\n' "$logs" | grep -q 'Installing circuit-breaker HTTP decorator'; then
-            pass "$n installed the circuit-breaker HTTP decorator."
+        # The source registers this counter when it installs the decorator. The
+        # admin server starts after the pipelines, so give it a few seconds.
+        rejected=""
+        for _ in {1..10}; do
+            rejected="$(metric "${ADMIN_HOST_PORTS[$i]}" "^${PIPELINE//-/_}_.*_requestsRejectedByCircuitBreaker_total")"
+            [[ -n "$rejected" ]] && break
+            sleep 1
+        done
+        if [[ -n "$rejected" ]]; then
+            pass "$n installed the circuit-breaker HTTP decorator (requestsRejectedByCircuitBreaker is registered)."
         else
-            fail "$n did not log 'Installing circuit-breaker HTTP decorator'."
+            fail "$n does not expose requestsRejectedByCircuitBreaker: the circuit-breaker HTTP decorator is not installed."
         fi
     done
     if [[ "$SOURCE" == logs ]]; then
