@@ -110,6 +110,11 @@ public class StreamAcknowledgementManager {
                                 giveUpPartition(lastCheckpointStatus);
                                 break;
                             }
+                            // Extend lease while waiting for acknowledgement to prevent ownership timeout
+                            if (System.currentTimeMillis() - lastCheckpointTime >= checkPointIntervalInMs) {
+                                partitionCheckpoint.extendLease();
+                                lastCheckpointTime = System.currentTimeMillis();
+                            }
                         }
                     }
                 } else {
