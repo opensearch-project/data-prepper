@@ -785,6 +785,12 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
 
             processRecords(acknowledgementSet, eventRecords);
 
+            if (acknowledgementsEnabled && getPartitionEpoch(topicPartition) != partitionEpoch) {
+                LOG.info("Partition {} was revoked or reassigned while writing records to the buffer. Its offsets from this poll will not be committed.",
+                        topicPartition);
+                continue;
+            }
+
             long lastOffset = partitionRecords.get(partitionRecords.size() - 1).offset();
             long firstOffset = partitionRecords.get(0).offset();
             Range<Long> offsetRange = Range.between(firstOffset, lastOffset);
@@ -824,6 +830,9 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
                 }
                 LOG.info("Assigned partition {}", topicPartition);
                 ownedPartitionsEpoch.put(topicPartition, epoch);
+                if (partitionCommitTrackerMap.remove(topicPartition.partition()) != null) {
+                    LOG.warn("Removed stale commit tracker for newly assigned partition {}", topicPartition);
+                }
             }
             if (paused) {
                 consumer.pause(consumer.assignment());
@@ -840,6 +849,7 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
             for (TopicPartition topicPartition : partitions) {
                 if (!ownedPartitionsEpoch.containsKey(topicPartition)) {
                     LOG.info("Partition {} not owned", topicPartition);
+                    partitionCommitTrackerMap.remove(topicPartition.partition());
                     continue;
                 }
                 LOG.info("Revoked partition {}", topicPartition);

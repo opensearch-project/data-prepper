@@ -141,6 +141,51 @@ class DataPrepperExtensionPointsTest {
         verify(sharedApplicationContext).refresh();
     }
 
+    @Test
+    void getExtensionProvider_does_not_refresh_shared_context_when_already_active() {
+        final DefaultPluginFactory defaultPluginFactory = mock(DefaultPluginFactory.class);
+        when(sharedApplicationContext.isActive()).thenReturn(true);
+        when(sharedApplicationContext.getBean(DefaultPluginFactory.class)).thenReturn(defaultPluginFactory);
+
+        final DefaultPluginFactory result = createObjectUnderTest().getExtensionProvider(DefaultPluginFactory.class);
+
+        assertThat(result, equalTo(defaultPluginFactory));
+        verify(sharedApplicationContext, never()).refresh();
+    }
+
+    @Test
+    void getExtensionProvider_called_by_multiple_extensions_returns_each_provider() {
+        reset(pluginBeanFactoryProvider);
+        when(pluginBeanFactoryProvider.getCoreApplicationContext()).thenReturn(new GenericApplicationContext());
+        when(pluginBeanFactoryProvider.getSharedPluginApplicationContext()).thenReturn(new GenericApplicationContext());
+        final DataPrepperExtensionPoints objectUnderTest = createObjectUnderTest();
+        final TestExtension.TestModel firstInstance = mock(TestExtension.TestModel.class);
+        final DefaultPluginFactory secondInstance = mock(DefaultPluginFactory.class);
+
+        objectUnderTest.addExtensionProvider(createExtensionProvider(TestExtension.TestModel.class, firstInstance));
+        final TestExtension.TestModel firstResult = objectUnderTest.getExtensionProvider(TestExtension.TestModel.class);
+        objectUnderTest.addExtensionProvider(createExtensionProvider(DefaultPluginFactory.class, secondInstance));
+        final DefaultPluginFactory secondResult = objectUnderTest.getExtensionProvider(DefaultPluginFactory.class);
+
+        assertThat(firstResult, equalTo(firstInstance));
+        assertThat(secondResult, equalTo(secondInstance));
+        assertThat(objectUnderTest.getExtensionProvider(TestExtension.TestModel.class), equalTo(firstInstance));
+    }
+
+    private static <T> ExtensionProvider<T> createExtensionProvider(final Class<T> supportedClass, final T instance) {
+        return new ExtensionProvider<>() {
+            @Override
+            public Optional<T> provideInstance(final Context context) {
+                return Optional.of(instance);
+            }
+
+            @Override
+            public Class<T> supportedClass() {
+                return supportedClass;
+            }
+        };
+    }
+
     private void verifyRegisterBeanWithProvideInstance(final GenericApplicationContext applicationContext) {
         reset(extensionProvider);
         final ArgumentCaptor<Supplier<Object>> supplierArgumentCaptor =

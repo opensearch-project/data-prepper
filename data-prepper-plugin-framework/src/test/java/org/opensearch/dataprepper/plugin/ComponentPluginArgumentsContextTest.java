@@ -40,6 +40,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class ComponentPluginArgumentsContextTest {
@@ -110,6 +111,31 @@ class ComponentPluginArgumentsContextTest {
 
         assertThat(objectUnderTest.createArguments(new Class[] { Object.class }),
                 equalTo(new Object[] {mock}));
+    }
+
+    @Test
+    void createArguments_with_TypedNull_provides_null_for_the_type() {
+        final ComponentPluginArgumentsContext objectUnderTest = new ComponentPluginArgumentsContext.Builder()
+                .withPluginSetting(pluginSetting)
+                .withBeanFactory(beanFactory)
+                .build();
+
+        assertThat(objectUnderTest.createArguments(new Class[] { ArgumentClass1.class }, new TypedNull(ArgumentClass1.class)),
+                equalTo(new Object[] { null }));
+        verifyNoInteractions(beanFactory);
+    }
+
+    @Test
+    void createArguments_with_TypedNull_does_not_affect_other_parameter_types() {
+        final ComponentPluginArgumentsContext objectUnderTest = new ComponentPluginArgumentsContext.Builder()
+                .withPluginConfiguration(testPluginConfiguration)
+                .withPluginSetting(pluginSetting)
+                .build();
+
+        assertThat(objectUnderTest.createArguments(
+                        new Class[] { TestPluginConfiguration.class, ArgumentClass1.class },
+                        new TypedNull(ArgumentClass1.class)),
+                equalTo(new Object[] { testPluginConfiguration, null }));
     }
 
     @Test
