@@ -83,6 +83,7 @@ public class LogicalReplicationClient implements ReplicationLogClient {
                         ByteBuffer msg = stream.readPending();
 
                         if (msg == null) {
+                            reportFlushedLsn();
                             Thread.sleep(10);
                             continue;
                         }
@@ -90,12 +91,7 @@ public class LogicalReplicationClient implements ReplicationLogClient {
                         // decode and convert events to Data Prepper events
                         eventProcessor.process(msg);
 
-                        // Report only the last durably-acked commit LSN to PostgreSQL.
-                        // pgjdbc sends this periodically (~10s) as a standby status update.
-                        // Reporting the read position (lastReceiveLSN) would cause PostgreSQL
-                        // to skip data on reconnect if the worker crashes before the sink ack.
-                        stream.setFlushedLSN(lastFlushedCommitLsn);
-                        stream.setAppliedLSN(lastFlushedCommitLsn);
+                        reportFlushedLsn();
                     } catch (Exception e) {
                         LOG.error("Exception while processing Postgres replication stream. ");
                         closeStream();
@@ -140,6 +136,19 @@ public class LogicalReplicationClient implements ReplicationLogClient {
 
     public void setStartLsn(LogSequenceNumber startLsn) {
         this.startLsn = startLsn;
+    }
+
+    /**
+     * Reports the last durably-acked commit LSN to PostgreSQL via pgjdbc.
+     * pgjdbc sends this periodically (~10s) as a standby status update.
+     * Skips reporting before the first checkpoint (INVALID_LSN) so PostgreSQL
+     * does not receive 0/0 on every idle iteration.
+     */
+    private void reportFlushedLsn() {
+        if (lastFlushedCommitLsn != LogSequenceNumber.INVALID_LSN) {
+            stream.setFlushedLSN(lastFlushedCommitLsn);
+            stream.setAppliedLSN(lastFlushedCommitLsn);
+        }
     }
 
     private void closeStream() {

@@ -159,6 +159,17 @@ public class StreamCheckpointManager {
         return changeEventStatus;
     }
 
+    /**
+     * Records a commit with no data (e.g. a transaction that did not touch published tables)
+     * as immediately acknowledged. This allows the checkpoint to advance past it so PostgreSQL
+     * can release WAL. Only relevant on PG 14 and earlier where pgoutput sends empty transactions.
+     */
+    public void savePositiveChangeEventStatus(LogSequenceNumber logSequenceNumber) {
+        final ChangeEventStatus changeEventStatus = new ChangeEventStatus(logSequenceNumber, Instant.now().toEpochMilli(), 0);
+        changeEventStatus.setAcknowledgmentStatus(ChangeEventStatus.AcknowledgmentStatus.POSITIVE_ACK);
+        changeEventStatuses.add(changeEventStatus);
+    }
+
     public AcknowledgementSet createAcknowledgmentSet(BinlogCoordinate binlogCoordinate, long recordCount) {
         LOG.debug("Create acknowledgment set for events receive prior to {}", binlogCoordinate);
         final ChangeEventStatus changeEventStatus = new ChangeEventStatus(binlogCoordinate, Instant.now().toEpochMilli(), recordCount);
