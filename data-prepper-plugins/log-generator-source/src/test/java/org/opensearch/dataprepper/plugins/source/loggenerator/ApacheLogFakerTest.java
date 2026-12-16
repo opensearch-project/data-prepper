@@ -7,6 +7,8 @@ package org.opensearch.dataprepper.plugins.source.loggenerator;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.util.Locale;
 
@@ -36,10 +38,12 @@ class ApacheLogFakerTest {
     }
 
     @Test
+    @ResourceLock(Resources.LOCALE)
     public void testLogDateHasEnglishMonthWhateverTheDefaultLocale() {
         final Locale defaultLocale = Locale.getDefault();
-        Locale.setDefault(Locale.GERMANY);
         try {
+            Locale.setDefault(Locale.GERMANY);
+
             // Given
             ApacheLogFaker objectUnderTest = new ApacheLogFaker();
 
