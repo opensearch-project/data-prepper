@@ -88,6 +88,7 @@ public class IndexConfiguration {
     public static final String AWS_OPTION = "aws";
     public static final String DOCUMENT_ROOT_KEY = "document_root_key";
     public static final String DOCUMENT_VERSION_EXPRESSION = "document_version";
+    public static final String DROP_EXISTING_DOCUMENTS_ON_CREATE = "drop_existing_documents_on_create";
 
     private IndexType indexType;
     private TemplateType templateType;
@@ -130,6 +131,8 @@ public class IndexConfiguration {
     private final boolean queryOnBulkFailures;
 
     private final Integer queryAsyncDocumentLimit;
+
+    private final boolean dropExistingDocumentsOnCreate;
 
     private static final String S3_PREFIX = "s3://";
 
@@ -203,6 +206,7 @@ public class IndexConfiguration {
         this.queryActionOnFound = builder.actionOnFound;
         this.queryDuration = builder.queryDuration;
         this.queryAsyncDocumentLimit = builder.queryAsyncLimit;
+        this.dropExistingDocumentsOnCreate = builder.dropExistingDocumentsOnCreate;
     }
 
     private void determineIndexType(Builder builder) {
@@ -363,7 +367,8 @@ public class IndexConfiguration {
                 .withNormalizeIndex(openSearchSinkConfig.isNormalizeIndex())
                 .withIsmPolicyFile(openSearchSinkConfig.getIsmPolicyFile())
                 .withDocumentRootKey(openSearchSinkConfig.getDocumentRootKey())
-                .withDistributionVersion(openSearchSinkConfig.getDistributionVersion());
+                .withDistributionVersion(openSearchSinkConfig.getDistributionVersion())
+                .withDropExistingDocumentsOnCreate(openSearchSinkConfig.isDropExistingDocumentsOnCreate());
 
         final AwsAuthenticationConfiguration awsConfig = openSearchSinkConfig.getAwsAuthenticationOptions();
         if (awsConfig != null && awsConfig.getSemanticEnrichmentConfig() != null) {
@@ -538,6 +543,10 @@ public class IndexConfiguration {
 
     public Integer getQueryAsyncDocumentLimit() {return queryAsyncDocumentLimit; }
 
+    public boolean getDropExistingDocumentsOnCreate() {
+        return dropExistingDocumentsOnCreate;
+    }
+
     /**
      * This method is used in the creation of IndexConfiguration object. It takes in the template file path
      * or index type and returns the index template read from the file or specific to index type or returns an
@@ -693,6 +702,7 @@ public class IndexConfiguration {
         private SemanticEnrichmentConfig semanticEnrichmentConfig;
         private Integer queryAsyncLimit;
         private String semanticEnrichmentResourceName;
+        private boolean dropExistingDocumentsOnCreate;
 
         public Builder withIndexAlias(final String indexAlias) {
             checkArgument(indexAlias != null, "indexAlias cannot be null.");
@@ -948,6 +958,11 @@ public class IndexConfiguration {
 
         public Builder withSemanticEnrichmentResourceName(final String resourceName) {
             this.semanticEnrichmentResourceName = resourceName;
+            return this;
+        }
+
+        public Builder withDropExistingDocumentsOnCreate(final boolean dropExistingDocumentsOnCreate) {
+            this.dropExistingDocumentsOnCreate = dropExistingDocumentsOnCreate;
             return this;
         }
 
