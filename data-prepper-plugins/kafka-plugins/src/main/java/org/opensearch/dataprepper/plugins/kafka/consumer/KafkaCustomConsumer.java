@@ -511,7 +511,8 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
         }
     }
 
-    private void commitOffsets(boolean forceCommit) {
+    @VisibleForTesting
+    void commitOffsets(boolean forceCommit) {
         if (topicConfig.getAutoCommit()) {
             return;
         }

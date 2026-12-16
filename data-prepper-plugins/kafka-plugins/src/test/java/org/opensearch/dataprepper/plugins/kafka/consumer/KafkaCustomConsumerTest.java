@@ -1194,12 +1194,6 @@ public class KafkaCustomConsumerTest {
         return new ConsumerRecords(records);
     }
 
-    private void invokeCommitOffsets() throws Exception {
-        final java.lang.reflect.Method method = KafkaCustomConsumer.class.getDeclaredMethod("commitOffsets", boolean.class);
-        method.setAccessible(true);
-        method.invoke(consumer, true);
-    }
-
     @Test
     public void completeness_uses_acknowledged_delivery_when_acknowledgements_enabled() {
         final SourceCompletenessFactory factory = completenessFactoryReturning(mock(SourceCompleteness.class));
@@ -1246,7 +1240,7 @@ public class KafkaCustomConsumerTest {
 
         // Nothing left to read, but the batch is not acknowledged yet
         consumer.reportCaughtUpPartitions();
-        invokeCommitOffsets();
+        consumer.commitOffsets(true);
         verify(completeness, never()).update(any(), any());
 
         // Acknowledge, commit, and the partition reports the batch time and then caught up
@@ -1255,7 +1249,7 @@ public class KafkaCustomConsumerTest {
         // The ack callback adds the offsets after bumping the ack counter, so wait on the update itself
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
             synchronized (consumer) {
-                invokeCommitOffsets();
+                consumer.commitOffsets(true);
             }
             verify(completeness).update(topicPartition, Instant.ofEpochMilli(RECORD_TIMESTAMP_MILLIS));
         });
@@ -1279,7 +1273,7 @@ public class KafkaCustomConsumerTest {
         consumer.onPartitionsAssigned(List.of(topicPartition));
         when(kafkaConsumer.poll(any(Duration.class))).thenReturn(createTimestampedRecords(TOPIC_NAME, 100L));
         consumer.consumeRecords();
-        invokeCommitOffsets();
+        consumer.commitOffsets(true);
 
         verify(kafkaConsumer).commitSync(anyMap());
         verify(completeness).update(topicPartition, Instant.ofEpochMilli(RECORD_TIMESTAMP_MILLIS));
@@ -1297,7 +1291,7 @@ public class KafkaCustomConsumerTest {
         consumer.onPartitionsAssigned(List.of(topicPartition));
         when(kafkaConsumer.poll(any(Duration.class))).thenReturn(createTimestampedRecords(TOPIC_NAME, 100L));
         consumer.consumeRecords();
-        invokeCommitOffsets();
+        consumer.commitOffsets(true);
 
         // The uncommitted batch also keeps the partition from being marked caught up
         consumer.reportCaughtUpPartitions();

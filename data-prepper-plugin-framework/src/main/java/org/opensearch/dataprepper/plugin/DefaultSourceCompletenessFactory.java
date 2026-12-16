@@ -16,7 +16,6 @@ import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 
 import java.time.Duration;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Default implementation of {@link SourceCompletenessFactory} that creates
@@ -29,7 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public class DefaultSourceCompletenessFactory implements SourceCompletenessFactory {
 
     private final PluginMetrics pluginMetrics;
-    private final AtomicReference<SourceCompleteness> cached = new AtomicReference<>();
+    private SourceCompleteness cached;
 
     public DefaultSourceCompletenessFactory(final PluginMetrics pluginMetrics) {
         this.pluginMetrics = Objects.requireNonNull(pluginMetrics);
@@ -51,7 +50,7 @@ public class DefaultSourceCompletenessFactory implements SourceCompletenessFacto
      * @throws IllegalArgumentException if expectedPollInterval is zero or negative
      */
     @Override
-    public SourceCompleteness create(final Duration expectedPollInterval, final CompletenessDelivery delivery) {
+    public synchronized SourceCompleteness create(final Duration expectedPollInterval, final CompletenessDelivery delivery) {
         Objects.requireNonNull(expectedPollInterval, "expectedPollInterval must not be null");
         Objects.requireNonNull(delivery, "delivery must not be null");
         if (expectedPollInterval.isZero() || expectedPollInterval.isNegative()) {
@@ -59,17 +58,9 @@ public class DefaultSourceCompletenessFactory implements SourceCompletenessFacto
                     "expectedPollInterval must be positive, got: " + expectedPollInterval +
                     ". Sources without a natural poll interval should use a conservative default (e.g., Duration.ofMinutes(5)).");
         }
-        // Double-checked locking for thread-safe memoization
-        SourceCompleteness result = cached.get();
-        if (result == null) {
-            synchronized (this) {
-                result = cached.get();
-                if (result == null) {
-                    result = new DefaultSourceCompleteness(pluginMetrics, expectedPollInterval, delivery);
-                    cached.set(result);
-                }
-            }
+        if (cached == null) {
+            cached = new DefaultSourceCompleteness(pluginMetrics, expectedPollInterval, delivery);
         }
-        return result;
+        return cached;
     }
 }

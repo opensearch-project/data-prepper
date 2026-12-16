@@ -50,24 +50,8 @@ class ComponentPluginArgumentsContext implements PluginArgumentsContext {
 
         typedArgumentsSuppliers.put(PluginMetrics.class, () -> PluginMetrics.fromPluginSetting(builder.pluginSetting));
 
-        // SourceCompletenessFactory: sources request a completeness tracker with their poll interval.
-        // Returns NoOpSourceCompletenessFactory when the experimental feature is disabled.
-        final PluginSetting pluginSettingForCompleteness = builder.pluginSetting;
-        final Map<Class<?>, Supplier<Object>> additionalSuppliers = builder.additionalTypeArgumentSuppliers;
-        typedArgumentsSuppliers.put(SourceCompletenessFactory.class, new Supplier<Object>() {
-            private volatile SourceCompletenessFactory cached;
-            @Override
-            public Object get() {
-                if (cached == null) {
-                    synchronized (this) {
-                        if (cached == null) {
-                            cached = createSourceCompletenessFactory(pluginSettingForCompleteness, additionalSuppliers);
-                        }
-                    }
-                }
-                return cached;
-            }
-        });
+        typedArgumentsSuppliers.put(SourceCompletenessFactory.class,
+                new SourceCompletenessFactorySupplier(builder.pluginSetting, builder.additionalTypeArgumentSuppliers));
 
         if (builder.pipelineDescription != null) {
             typedArgumentsSuppliers.put(PipelineDescription.class, () -> builder.pipelineDescription);
@@ -139,30 +123,6 @@ class ComponentPluginArgumentsContext implements PluginArgumentsContext {
                 throw new InvalidPluginDefinitionException(UNABLE_TO_CREATE_PLUGIN_PARAMETER + parameterType, e);
             }
         };
-    }
-
-    /**
-     * Creates a SourceCompletenessFactory, returning NoOp unless the experimental feature is explicitly enabled.
-     * Defaults to disabled (NoOp) when configuration is missing or incomplete.
-     */
-    private static SourceCompletenessFactory createSourceCompletenessFactory(
-            final PluginSetting pluginSetting,
-            final Map<Class<?>, Supplier<Object>> additionalSuppliers) {
-        // Default to disabled - only enable if explicitly configured
-        if (additionalSuppliers == null) {
-            return NoOpSourceCompletenessFactory.getInstance();
-        }
-        final Supplier<Object> configSupplier = additionalSuppliers.get(ExperimentalConfigurationContainer.class);
-        if (configSupplier == null) {
-            return NoOpSourceCompletenessFactory.getInstance();
-        }
-        final ExperimentalConfigurationContainer container =
-                (ExperimentalConfigurationContainer) configSupplier.get();
-        if (container == null || container.getExperimental() == null
-                || !container.getExperimental().isCompletenessMetricsEnabled()) {
-            return NoOpSourceCompletenessFactory.getInstance();
-        }
-        return new DefaultSourceCompletenessFactory(PluginMetrics.fromPluginSetting(pluginSetting));
     }
 
     static class Builder {
