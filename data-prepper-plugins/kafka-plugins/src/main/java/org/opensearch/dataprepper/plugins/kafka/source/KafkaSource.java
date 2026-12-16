@@ -57,6 +57,7 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -136,6 +137,28 @@ public class KafkaSource implements Source<Record<Event>> {
         this.updateConfig(kafkaClusterConfigSupplier);
     }
 
+    /**
+     * The completeness tracker is shared by every topic of this source, so it uses the longest
+     * max_poll_interval across the tracked (non auto_commit) topics. A topic with a long interval is then never reported
+     * stale while healthy; a stall on a faster topic is detected a little later.
+     */
+    static SourceCompletenessFactory withLongestPollInterval(final SourceCompletenessFactory factory,
+                                                             final List<? extends TopicConsumerConfig> topics) {
+        if (factory == null) {
+            return null;
+        }
+        final Duration longest = topics.stream()
+                .filter(topic -> !Boolean.TRUE.equals(topic.getAutoCommit()))
+                .map(TopicConsumerConfig::getMaxPollInterval)
+                .filter(Objects::nonNull)
+                .max(Comparator.naturalOrder())
+                .orElse(null);
+        if (longest == null) {
+            return factory;
+        }
+        return (expectedPollInterval, delivery) -> factory.create(longest, delivery);
+    }
+
     @Override
     public boolean areAcknowledgementsEnabled() {
         return sourceConfig.getAcknowledgementsEnabled();
@@ -153,8 +176,13 @@ public class KafkaSource implements Source<Record<Event>> {
                 KafkaSourceAuthMetricsProvider.getInstance().set(new KafkaSourceAuthMetrics(pluginMetrics));
             }
             KafkaSecurityConfigurer.setAuthProperties(authProperties, sourceConfig, awsCredentialsSupplier, LOG);
+            final SourceCompletenessFactory topicCompletenessFactory =
+                    withLongestPollInterval(sourceCompletenessFactory, sourceConfig.getTopics());
             sourceConfig.getTopics().forEach(topic -> {
                 consumerGroupID = topic.getGroupId();
+                if (sourceCompletenessFactory != null && Boolean.TRUE.equals(topic.getAutoCommit())) {
+                    LOG.info("Completeness metrics are not reported for topic {} because auto_commit is enabled", topic.getName());
+                }
                 KafkaTopicConsumerMetrics topicMetrics = new KafkaTopicConsumerMetrics(topic.getName(), pluginMetrics, true, topic.getWorkers());
                 Properties consumerProperties = getConsumerProperties(topic, authProperties);
                 MessageFormat schema = MessageFormat.getByMessageFormatByName(schemaType);
@@ -188,7 +216,7 @@ public class KafkaSource implements Source<Record<Event>> {
                         consumer = new KafkaCustomConsumer(kafkaConsumer, shutdownInProgress, buffer, sourceConfig, topic, schemaType,
                                 acknowledgementSetManager, null, topicMetrics, PauseConsumePredicate.noPause(),
                                 CompressionOption.NONE, sourceConfig.getAcknowledgementsExpiryResetEnabled(),
-                                sourceCompletenessFactory);
+                                topicCompletenessFactory);
                         allTopicConsumers.add(consumer);
 
                         executorService.submit(consumer);

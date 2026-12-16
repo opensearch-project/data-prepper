@@ -1260,8 +1260,14 @@ public class KafkaCustomConsumerTest {
             verify(completeness).update(topicPartition, Instant.ofEpochMilli(RECORD_TIMESTAMP_MILLIS));
         });
 
+        final Instant beforeCaughtUp = Instant.now();
         consumer.reportCaughtUpPartitions();
-        verify(completeness, times(2)).update(eq(topicPartition), any(Instant.class));
+        final Instant afterCaughtUp = Instant.now();
+        final ArgumentCaptor<Instant> reportedTimes = ArgumentCaptor.forClass(Instant.class);
+        verify(completeness, times(2)).update(eq(topicPartition), reportedTimes.capture());
+        final Instant caughtUpTime = reportedTimes.getAllValues().get(1);
+        assertFalse(caughtUpTime.isBefore(beforeCaughtUp), "caught-up time must be the current time");
+        assertFalse(caughtUpTime.isAfter(afterCaughtUp), "caught-up time must be the current time");
     }
 
     @Test
