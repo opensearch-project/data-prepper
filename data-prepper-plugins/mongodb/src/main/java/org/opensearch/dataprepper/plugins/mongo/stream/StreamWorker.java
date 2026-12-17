@@ -14,6 +14,7 @@ import com.mongodb.client.model.changestream.OperationType;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
 import org.bson.BsonDocument;
+import org.bson.BsonTimestamp;
 import org.bson.Document;
 import org.opensearch.dataprepper.common.concurrent.BackgroundThreadFactory;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
@@ -60,6 +61,7 @@ public class StreamWorker {
     static final String FAILURE_ITEM_COUNTER_NAME = "changeEventsProcessingErrors";
     static final String BYTES_RECEIVED = "bytesReceived";
     static final String BYTES_PROCESSED = "bytesProcessed";
+    static final String START_TIME_RUN_FAILURES = "changeStreamStartTimeRunFailures";
     private static final long MILLI_SECOND = 1_000_000L;
     private static final String UPDATE_DESCRIPTION = "updateDescription";
     private static final int BUFFER_WRITE_TIMEOUT_MILLIS = 15_000;
@@ -71,6 +73,7 @@ public class StreamWorker {
     private final Counter failureItemsCounter;
     private final DistributionSummary bytesReceivedSummary;
     private final DistributionSummary bytesProcessedSummary;
+    private final Counter startTimeRunFailuresCounter;
     private final StreamAcknowledgementManager streamAcknowledgementManager;
     private final  PluginMetrics pluginMetrics;
     private final int recordFlushBatchSize;
@@ -134,6 +137,7 @@ public class StreamWorker {
         this.failureItemsCounter = pluginMetrics.counter(FAILURE_ITEM_COUNTER_NAME);
         this.bytesReceivedSummary = pluginMetrics.summary(BYTES_RECEIVED);
         this.bytesProcessedSummary = pluginMetrics.summary(BYTES_PROCESSED);
+        this.startTimeRunFailuresCounter = pluginMetrics.counter(START_TIME_RUN_FAILURES);
         this.executorService = Executors.newSingleThreadExecutor(BackgroundThreadFactory.defaultExecutorThreadFactory("mongodb-stream-checkpoint"));
         this.lock = new ReentrantLock();
         if (sourceConfig.isAcknowledgmentsEnabled()) {
@@ -146,17 +150,21 @@ public class StreamWorker {
     }
 
     private MongoCursor<ChangeStreamDocument<Document>> getChangeStreamCursor(final MongoCollection<Document> collection,
-                            final String resumeToken
+                            final String resumeToken,
+                            final long startTimeMillis
                             ) {
         final ChangeStreamIterable<Document> changeStreamIterable = collection.watch(
                         List.of(Aggregates.project(Projections.exclude(UPDATE_DESCRIPTION))))
-                .batchSize(streamBatchSize);
+                .batchSize(streamBatchSize)
+                .fullDocument(FullDocument.UPDATE_LOOKUP);
 
-        if (resumeToken == null) {
-            return changeStreamIterable.fullDocument(FullDocument.UPDATE_LOOKUP).iterator();
-        } else {
-            return changeStreamIterable.fullDocument(FullDocument.UPDATE_LOOKUP).resumeAfter(BsonDocument.parse(resumeToken)).maxAwaitTime(60, TimeUnit.SECONDS).iterator();
+        if (resumeToken != null) {
+            return changeStreamIterable.resumeAfter(BsonDocument.parse(resumeToken)).maxAwaitTime(60, TimeUnit.SECONDS).iterator();
         }
+        if (startTimeMillis > 0) {
+            return changeStreamIterable.startAtOperationTime(new BsonTimestamp((int) (startTimeMillis / 1000), 0)).iterator();
+        }
+        return changeStreamIterable.iterator();
     }
 
     private boolean shouldWaitForExport(final StreamPartition streamPartition) {
@@ -169,6 +177,31 @@ public class StreamWorker {
     private boolean shouldWaitForS3Partition(final String collection) {
         s3PartitionStatus = partitionCheckpoint.getGlobalS3FolderCreationStatus(collection);
         return s3PartitionStatus.isEmpty();
+    }
+
+    private void waitForInitialLoad(final StreamPartition streamPartition) {
+        while ((shouldWaitForExport(streamPartition) || shouldWaitForS3Partition(streamPartition.getCollection())) && !Thread.currentThread().isInterrupted()) {
+            LOG.info("Initial load not complete for collection {}, waiting for initial load to be complete before resuming streams.", streamPartition.getCollection());
+            try {
+                Thread.sleep(DEFAULT_EXPORT_COMPLETE_WAIT_INTERVAL_MILLIS);
+            } catch (final InterruptedException ex) {
+                LOG.info("The StreamScheduler was interrupted while waiting to retry, stopping processing");
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+    }
+
+    private void countStartTimeRunFailure(final StreamPartition streamPartition, final long startTimeMillis) {
+        // Without a saved resume token the next run opens at the current time, as the export is complete by then.
+        // Without acknowledgments, the final checkpoint below saves the last token read.
+        final boolean tokenSaved = streamPartition.getProgressState().map(StreamProgressState::getResumeToken).isPresent()
+                || (!sourceConfig.isAcknowledgmentsEnabled() && checkPointToken != null);
+        if (startTimeMillis > 0 && !tokenSaved && !Thread.currentThread().isInterrupted()) {
+            startTimeRunFailuresCounter.increment();
+            LOG.error("The change stream that started at {} failed before saving a checkpoint; changes made since then may be missing",
+                    Instant.ofEpochMilli(startTimeMillis));
+        }
     }
 
     public void processStream(final StreamPartition streamPartition) {
@@ -186,7 +219,15 @@ public class StreamWorker {
             throw new IllegalArgumentException("Invalid Collection Name. Must be in db.collection format");
         }
 
+        long startTimeMillis = 0L;
         try (MongoClient mongoClient = MongoDBConnection.getMongoClient(sourceConfig)) {
+            // A stream that starts while the export is in progress starts at the export's start time, so writes made
+            // between the export snapshot and this open are not lost. It opens after the wait, so the server accepts
+            // or rejects that start time before any of its events are read. Any other stream opens before the wait,
+            // as it covers the changes made during it.
+            if (resumeToken.isEmpty() && shouldWaitForExport(streamPartition)) {
+                startTimeMillis = streamPartition.getProgressState().map(StreamProgressState::getStartTime).orElse(0L);
+            }
 
             // Access the database
             MongoDatabase database = mongoClient.getDatabase(collectionDBNameList.get(0));
@@ -194,16 +235,12 @@ public class StreamWorker {
             // Access the collection you want to stream data from
             MongoCollection<Document> collection = database.getCollection(collectionDbName.substring(collectionDBNameList.get(0).length() + 1));
 
-            try (MongoCursor<ChangeStreamDocument<Document>> cursor = getChangeStreamCursor(collection, resumeToken.orElse(null))) {
-                while ((shouldWaitForExport(streamPartition) || shouldWaitForS3Partition(streamPartition.getCollection())) && !Thread.currentThread().isInterrupted()) {
-                    LOG.info("Initial load not complete for collection {}, waiting for initial load to be complete before resuming streams.", collectionDbName);
-                    try {
-                        Thread.sleep(DEFAULT_EXPORT_COMPLETE_WAIT_INTERVAL_MILLIS);
-                    } catch (final InterruptedException ex) {
-                        LOG.info("The StreamScheduler was interrupted while waiting to retry, stopping processing");
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
+            if (startTimeMillis > 0) {
+                waitForInitialLoad(streamPartition);
+            }
+            try (MongoCursor<ChangeStreamDocument<Document>> cursor = getChangeStreamCursor(collection, resumeToken.orElse(null), startTimeMillis)) {
+                if (startTimeMillis == 0) {
+                    waitForInitialLoad(streamPartition);
                 }
                 final List<String> s3Partitions = s3PartitionStatus.get().getPartitions();
                 if (s3Partitions.isEmpty()) {
@@ -223,8 +260,12 @@ public class StreamWorker {
                                 final String record;
                                 if (OperationType.DELETE == operationType) {
                                     record = document.getDocumentKey().toJson(JSON_WRITER_SETTINGS);
-                                } else {
+                                } else if (document.getFullDocument() != null) {
                                     record = document.getFullDocument().toJson(JSON_WRITER_SETTINGS);
+                                } else {
+                                    // The document was deleted before the update was looked up; its delete event follows
+                                    LOG.warn("Skipping {} event without a full document", operationType);
+                                    continue;
                                 }
                                 final long eventCreateTimeEpochMillis = document.getClusterTime().getTime() * 1_000L;
                                 final long eventCreationTimeEpochNanos = calculateTieBreakingVersionFromTimestamp(document.getClusterTime().getTime());
@@ -280,10 +321,12 @@ public class StreamWorker {
             // MongoClientException is thrown for exceptions indicating a failure condition with the MongoClient
             documentDBAggregateMetrics.getStream4xxErrors().increment();
             LOG.error("Client side exception connecting to cluster and processing stream", e);
+            countStartTimeRunFailure(streamPartition, startTimeMillis);
             throw new RuntimeException(e);
         } catch (final Exception e) {
             documentDBAggregateMetrics.getStream5xxErrors().increment();
             LOG.error("Server side exception connecting to cluster and processing stream", e);
+            countStartTimeRunFailure(streamPartition, startTimeMillis);
             throw new RuntimeException(e);
         } finally {
             if (!records.isEmpty()) {
