@@ -10,12 +10,14 @@ import io.grpc.MethodDescriptor;
 import io.opentelemetry.proto.collector.metrics.v1.ExportMetricsServiceRequest;
 import io.opentelemetry.proto.collector.metrics.v1.ExportMetricsServiceResponse;
 import io.opentelemetry.proto.collector.metrics.v1.MetricsServiceGrpc;
+import org.opensearch.dataprepper.SourceCircuitBreaker;
 import org.opensearch.dataprepper.armeria.authentication.GrpcAuthenticationProvider;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.armeria.acknowledgements.RequestAcknowledgementHandler;
 import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManager;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPlugin;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPluginConstructor;
+import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
 import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.codec.ByteDecoder;
 import org.opensearch.dataprepper.model.configuration.PipelineDescription;
@@ -55,30 +57,63 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
     private final GrpcAuthenticationProvider authenticationProvider;
     private final CertificateProviderFactory certificateProviderFactory;
     private final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler;
-    private Server server;
+    private final SourceCircuitBreaker sourceCircuitBreaker;
     private final ByteDecoder byteDecoder;
+    private Server server;
 
-    public OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig, final PluginMetrics pluginMetrics,
-                             final PluginFactory pluginFactory, final PipelineDescription pipelineDescription) {
-        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory, pipelineDescription, null);
+    public OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig,
+                             final PluginMetrics pluginMetrics,
+                             final PluginFactory pluginFactory,
+                             final PipelineDescription pipelineDescription) {
+        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory,
+                new CertificateProviderFactory(oTelMetricsSourceConfig), pipelineDescription, null, null);
     }
 
     @DataPrepperPluginConstructor
-    public OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig, final PluginMetrics pluginMetrics,
-                             final PluginFactory pluginFactory, final PipelineDescription pipelineDescription,
-                             final AcknowledgementSetManager acknowledgementSetManager) {
-        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory, new CertificateProviderFactory(oTelMetricsSourceConfig), pipelineDescription,
-                acknowledgementSetManager);
+    public OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig,
+                             final PluginMetrics pluginMetrics,
+                             final PluginFactory pluginFactory,
+                             final PipelineDescription pipelineDescription,
+                             final AcknowledgementSetManager acknowledgementSetManager,
+                             final CircuitBreaker circuitBreaker) {
+        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory,
+                new CertificateProviderFactory(oTelMetricsSourceConfig), pipelineDescription, acknowledgementSetManager, circuitBreaker);
     }
 
-    OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig, final PluginMetrics pluginMetrics, final PluginFactory pluginFactory,
-                      final CertificateProviderFactory certificateProviderFactory, final PipelineDescription pipelineDescription) {
-        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null);
+    OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig,
+                      final PluginMetrics pluginMetrics,
+                      final PluginFactory pluginFactory,
+                      final CertificateProviderFactory certificateProviderFactory,
+                      final PipelineDescription pipelineDescription) {
+        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null, null);
     }
 
-    OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig, final PluginMetrics pluginMetrics, final PluginFactory pluginFactory,
-                      final CertificateProviderFactory certificateProviderFactory, final PipelineDescription pipelineDescription,
+    OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig,
+                      final PluginMetrics pluginMetrics,
+                      final PluginFactory pluginFactory,
+                      final CertificateProviderFactory certificateProviderFactory,
+                      final PipelineDescription pipelineDescription,
+                      final CircuitBreaker circuitBreaker) {
+        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null, circuitBreaker);
+    }
+
+    OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig,
+                      final PluginMetrics pluginMetrics,
+                      final PluginFactory pluginFactory,
+                      final CertificateProviderFactory certificateProviderFactory,
+                      final PipelineDescription pipelineDescription,
                       final AcknowledgementSetManager acknowledgementSetManager) {
+        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription,
+                acknowledgementSetManager, null);
+    }
+
+    OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig,
+                      final PluginMetrics pluginMetrics,
+                      final PluginFactory pluginFactory,
+                      final CertificateProviderFactory certificateProviderFactory,
+                      final PipelineDescription pipelineDescription,
+                      final AcknowledgementSetManager acknowledgementSetManager,
+                      final CircuitBreaker circuitBreaker) {
         oTelMetricsSourceConfig.validateAndInitializeCertAndKeyFileInS3();
         this.requestAcknowledgementHandler = oTelMetricsSourceConfig.isAcknowledgmentsEnabled()
                 ? Optional.of(new RequestAcknowledgementHandler(acknowledgementSetManager,
@@ -89,6 +124,7 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
         this.certificateProviderFactory = certificateProviderFactory;
         this.pipelineName = pipelineDescription.getPipelineName();
         this.authenticationProvider = createAuthenticationProvider(pluginFactory);
+        this.sourceCircuitBreaker = new SourceCircuitBreaker(circuitBreaker);
         this.byteDecoder = new OTelMetricDecoder(oTelMetricsSourceConfig.getOutputFormat());
     }
 
@@ -119,10 +155,14 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
         }
 
         if (server == null) {
+            final CircuitBreaker circuitBreaker = sourceCircuitBreaker.forBuffer(buffer);
             final OTelMetricsGrpcService oTelMetricsGrpcService = new OTelMetricsGrpcService(
                     (int) (oTelMetricsSourceConfig.getRequestTimeoutInMillis() * 0.8),
-                    oTelMetricsSourceConfig.getOutputFormat() == OTelOutputFormat.OPENSEARCH ? new OTelProtoOpensearchCodec.OTelProtoDecoder() : new OTelProtoStandardCodec.OTelProtoDecoder(),
+                    oTelMetricsSourceConfig.getOutputFormat() == OTelOutputFormat.OPENSEARCH
+                            ? new OTelProtoOpensearchCodec.OTelProtoDecoder()
+                            : new OTelProtoStandardCodec.OTelProtoDecoder(),
                     buffer,
+                    circuitBreaker,
                     oTelMetricsSourceConfig.getBufferPartitionKeys(),
                     pluginMetrics,
                     null,
@@ -136,7 +176,12 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
                 certificateProvider = certificateProviderFactory.getCertificateProvider();
             }
             final MethodDescriptor<ExportMetricsServiceRequest, ExportMetricsServiceResponse> methodDescriptor = MetricsServiceGrpc.getExportMethod();
-            server = createServer.createGRPCServer(authenticationProvider, oTelMetricsGrpcService, certificateProvider, methodDescriptor);
+            // Pass the circuit breaker so CreateServer installs a server-level Armeria decorator.
+            // When the breaker is open, requests are rejected with RESOURCE_EXHAUSTED before any
+            // body is read, decompressed, or parsed into protobuf. The service-level isOpen() check
+            // in OTelMetricsGrpcService remains as defense-in-depth.
+            server = createServer.createGRPCServer(authenticationProvider, oTelMetricsGrpcService, certificateProvider,
+                    methodDescriptor, circuitBreaker);
 
             pluginMetrics.gauge(SERVER_CONNECTIONS, server, Server::numConnections);
         }
@@ -177,7 +222,6 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
         }
         LOG.info("Stopped otel_metrics_source.");
     }
-
 
     private GrpcAuthenticationProvider createAuthenticationProvider(final PluginFactory pluginFactory) {
         final PluginModel authenticationConfiguration = oTelMetricsSourceConfig.getAuthentication();

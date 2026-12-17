@@ -21,6 +21,7 @@ import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.exceptions.RequestCancelledException;
 import org.opensearch.dataprepper.logging.DataPrepperMarkers;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
+import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
 import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.log.OpenTelemetryLog;
@@ -37,6 +38,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 public class OTelLogsGrpcService extends LogsServiceGrpc.LogsServiceImplBase {
@@ -52,8 +54,8 @@ public class OTelLogsGrpcService extends LogsServiceGrpc.LogsServiceImplBase {
     private final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler;
 
     private final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder;
-
     private final Buffer<Record<Object>> buffer;
+    private final CircuitBreaker circuitBreaker;
 
     private final Counter requestsReceivedCounter;
 
@@ -65,20 +67,23 @@ public class OTelLogsGrpcService extends LogsServiceGrpc.LogsServiceImplBase {
     public OTelLogsGrpcService(int bufferWriteTimeoutInMillis,
                                final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder,
                                final Buffer<Record<Object>> buffer,
+                               final CircuitBreaker circuitBreaker,
                                final PluginMetrics pluginMetrics,
                                final String metricsPrefix) {
-        this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, pluginMetrics, metricsPrefix, Optional.empty());
+        this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, circuitBreaker, pluginMetrics, metricsPrefix, Optional.empty());
     }
 
     public OTelLogsGrpcService(int bufferWriteTimeoutInMillis,
                                final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder,
                                final Buffer<Record<Object>> buffer,
+                               final CircuitBreaker circuitBreaker,
                                final PluginMetrics pluginMetrics,
                                final String metricsPrefix,
                                final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler) {
         this.requestAcknowledgementHandler = Objects.requireNonNull(requestAcknowledgementHandler);
         this.bufferWriteTimeoutInMillis = bufferWriteTimeoutInMillis;
         this.buffer = buffer;
+        this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
 
         if (metricsPrefix != null) {
             requestsReceivedCounter = pluginMetrics.counter(REQUESTS_RECEIVED, metricsPrefix);
@@ -86,7 +91,6 @@ public class OTelLogsGrpcService extends LogsServiceGrpc.LogsServiceImplBase {
             payloadSizeSummary = pluginMetrics.summary(PAYLOAD_SIZE, metricsPrefix);
             requestProcessDuration = pluginMetrics.timer(REQUEST_PROCESS_DURATION, metricsPrefix);
             requestParsingDuration = pluginMetrics.timer(REQUEST_PARSING_DURATION, metricsPrefix);
-
         } else {
             requestsReceivedCounter = pluginMetrics.counter(REQUESTS_RECEIVED);
             successRequestsCounter = pluginMetrics.counter(SUCCESS_REQUESTS);
@@ -115,6 +119,10 @@ public class OTelLogsGrpcService extends LogsServiceGrpc.LogsServiceImplBase {
     }
 
     private void processRequest(final ExportLogsServiceRequest request, final StreamObserver<ExportLogsServiceResponse> responseObserver) {
+        if (circuitBreaker.isOpen()) {
+            throw new BufferWriteException("Circuit breaker is open.", new TimeoutException("Circuit breaker is open."));
+        }
+
         final List<OpenTelemetryLog> logs;
 
         try {

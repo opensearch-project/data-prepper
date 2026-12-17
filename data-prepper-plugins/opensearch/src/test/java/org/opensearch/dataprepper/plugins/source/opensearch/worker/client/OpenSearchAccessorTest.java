@@ -6,6 +6,7 @@
 package org.opensearch.dataprepper.plugins.source.opensearch.worker.client;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.linecorp.armeria.client.retry.Backoff;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -61,7 +62,10 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.dataprepper.plugins.source.opensearch.worker.client.OpenSearchAccessor.INDEX_NOT_FOUND_EXCEPTION;
 import static org.opensearch.dataprepper.plugins.source.opensearch.worker.client.OpenSearchAccessor.PIT_RESOURCE_LIMIT_ERROR_TYPE;
@@ -78,12 +82,12 @@ public class OpenSearchAccessorTest {
     private OpenSearchClient openSearchClient;
 
     private SearchAccessor createObjectUnderTest() {
-        return new OpenSearchAccessor(clientRefresher, SearchContextType.POINT_IN_TIME);
+        return new OpenSearchAccessor(clientRefresher, SearchContextType.POINT_IN_TIME, Backoff.withoutDelay().withMaxAttempts(OpenSearchAccessor.SEARCH_MAX_ATTEMPTS));
     }
 
     @BeforeEach
     void setup() {
-        when(clientRefresher.get()).thenReturn(openSearchClient);
+        lenient().when(clientRefresher.get()).thenReturn(openSearchClient);
     }
 
     @Test
@@ -627,5 +631,97 @@ public class OpenSearchAccessorTest {
         final SearchRequest searchRequest = searchRequestArgumentCaptor.getValue();
         assertThat(searchRequest.sort().size(), equalTo(1));
         assertThat(searchRequest.sort().get(0).field().field(), equalTo("@timestamp"));
+    }
+
+    @Test
+    void search_with_pit_retries_on_IOException_and_returns_results() throws IOException {
+        final SearchPointInTimeRequest searchPointInTimeRequest = mock(SearchPointInTimeRequest.class);
+        when(searchPointInTimeRequest.getPitId()).thenReturn(UUID.randomUUID().toString());
+        final SearchResponse<ObjectNode> searchResponse = mockSearchResponseWithOneHit();
+
+        when(openSearchClient.search(any(SearchRequest.class), eq(ObjectNode.class)))
+                .thenThrow(new IOException("Connection reset"))
+                .thenThrow(new IOException("Connection reset"))
+                .thenReturn(searchResponse);
+
+        final SearchWithSearchAfterResults results = createObjectUnderTest().searchWithPit(searchPointInTimeRequest);
+
+        assertThat(results.getDocuments().size(), equalTo(1));
+        verify(openSearchClient, times(3)).search(any(SearchRequest.class), eq(ObjectNode.class));
+    }
+
+    @Test
+    void search_with_pit_throws_after_retries_are_exhausted() throws IOException {
+        final SearchPointInTimeRequest searchPointInTimeRequest = mock(SearchPointInTimeRequest.class);
+        when(searchPointInTimeRequest.getPitId()).thenReturn(UUID.randomUUID().toString());
+        final IOException connectionReset = new IOException("Connection reset");
+        when(openSearchClient.search(any(SearchRequest.class), eq(ObjectNode.class))).thenThrow(connectionReset);
+
+        final SearchAccessor objectUnderTest = createObjectUnderTest();
+        final RuntimeException exception = assertThrows(RuntimeException.class, () -> objectUnderTest.searchWithPit(searchPointInTimeRequest));
+
+        assertThat(exception.getCause(), equalTo(connectionReset));
+        verify(openSearchClient, times(4)).search(any(SearchRequest.class), eq(ObjectNode.class));
+    }
+
+    @Test
+    void search_with_pit_does_not_retry_OpenSearchException() throws IOException {
+        final SearchPointInTimeRequest searchPointInTimeRequest = mock(SearchPointInTimeRequest.class);
+        when(searchPointInTimeRequest.getPitId()).thenReturn(UUID.randomUUID().toString());
+        final OpenSearchException openSearchException = mock(OpenSearchException.class);
+        when(openSearchClient.search(any(SearchRequest.class), eq(ObjectNode.class))).thenThrow(openSearchException);
+
+        final SearchAccessor objectUnderTest = createObjectUnderTest();
+        assertThrows(OpenSearchException.class, () -> objectUnderTest.searchWithPit(searchPointInTimeRequest));
+
+        verify(openSearchClient, times(1)).search(any(SearchRequest.class), eq(ObjectNode.class));
+    }
+
+    @Test
+    void search_without_search_context_retries_on_IOException() throws IOException {
+        final NoSearchContextSearchRequest noSearchContextSearchRequest = mock(NoSearchContextSearchRequest.class);
+        when(noSearchContextSearchRequest.getIndex()).thenReturn(UUID.randomUUID().toString());
+        final SearchResponse<ObjectNode> searchResponse = mockSearchResponseWithOneHit();
+
+        when(openSearchClient.search(any(SearchRequest.class), eq(ObjectNode.class)))
+                .thenThrow(new IOException("Connection reset"))
+                .thenReturn(searchResponse);
+
+        final SearchWithSearchAfterResults results = createObjectUnderTest().searchWithoutSearchContext(noSearchContextSearchRequest);
+
+        assertThat(results.getDocuments().size(), equalTo(1));
+        verify(openSearchClient, times(2)).search(any(SearchRequest.class), eq(ObjectNode.class));
+    }
+
+    @Test
+    void search_with_scroll_does_not_retry_on_IOException() throws IOException {
+        final SearchScrollRequest searchScrollRequest = mock(SearchScrollRequest.class);
+        when(searchScrollRequest.getScrollId()).thenReturn(UUID.randomUUID().toString());
+        when(searchScrollRequest.getScrollTime()).thenReturn(UUID.randomUUID().toString());
+        when(openSearchClient.scroll(any(ScrollRequest.class), eq(ObjectNode.class))).thenThrow(new IOException("Connection reset"));
+
+        final SearchAccessor objectUnderTest = createObjectUnderTest();
+        assertThrows(RuntimeException.class, () -> objectUnderTest.searchWithScroll(searchScrollRequest));
+
+        verify(openSearchClient, times(1)).scroll(any(ScrollRequest.class), eq(ObjectNode.class));
+    }
+
+    @Test
+    void search_retry_backoff_waits_5_10_20_seconds_then_stops() {
+        final Backoff backoff = OpenSearchAccessor.SEARCH_RETRY_BACKOFF;
+        assertThat(List.of(backoff.nextDelayMillis(1), backoff.nextDelayMillis(2), backoff.nextDelayMillis(3), backoff.nextDelayMillis(4)),
+                equalTo(List.of(5_000L, 10_000L, 20_000L, -1L)));
+    }
+
+    private SearchResponse<ObjectNode> mockSearchResponseWithOneHit() {
+        final SearchResponse<ObjectNode> searchResponse = mock(SearchResponse.class);
+        final HitsMetadata<ObjectNode> hitsMetadata = mock(HitsMetadata.class);
+        final Hit<ObjectNode> hit = mock(Hit.class);
+        when(hit.id()).thenReturn(UUID.randomUUID().toString());
+        when(hit.index()).thenReturn(UUID.randomUUID().toString());
+        when(hit.source()).thenReturn(mock(ObjectNode.class));
+        when(hitsMetadata.hits()).thenReturn(List.of(hit));
+        when(searchResponse.hits()).thenReturn(hitsMetadata);
+        return searchResponse;
     }
 }

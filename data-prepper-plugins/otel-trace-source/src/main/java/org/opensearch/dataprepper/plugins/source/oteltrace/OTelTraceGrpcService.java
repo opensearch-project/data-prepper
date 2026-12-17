@@ -21,6 +21,7 @@ import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.exceptions.RequestCancelledException;
 import org.opensearch.dataprepper.logging.DataPrepperMarkers;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
+import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
 import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.record.Record;
@@ -37,6 +38,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase {
@@ -55,6 +57,7 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
     private final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler;
     private final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder;
     private final Buffer<Record<Object>> buffer;
+    private final CircuitBreaker circuitBreaker;
     private final boolean splitExportRequestByTraceId;
 
     private final Counter requestsReceivedCounter;
@@ -66,33 +69,38 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
     public OTelTraceGrpcService(int bufferWriteTimeoutInMillis,
                                 final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder,
                                 final Buffer<Record<Object>> buffer,
+                                final CircuitBreaker circuitBreaker,
                                 final PluginMetrics pluginMetrics,
                                 final String metricsPrefix) {
-        this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, pluginMetrics, metricsPrefix, true, Optional.empty());
+        this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, circuitBreaker, pluginMetrics, metricsPrefix, true);
     }
 
     public OTelTraceGrpcService(int bufferWriteTimeoutInMillis,
                                 final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder,
                                 final Buffer<Record<Object>> buffer,
+                                final CircuitBreaker circuitBreaker,
                                 final PluginMetrics pluginMetrics,
                                 final String metricsPrefix,
                                 final boolean splitExportRequestByTraceId) {
-        this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, pluginMetrics, metricsPrefix, splitExportRequestByTraceId,
+        this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, circuitBreaker, pluginMetrics, metricsPrefix, splitExportRequestByTraceId,
                 Optional.empty());
     }
 
     public OTelTraceGrpcService(int bufferWriteTimeoutInMillis,
                                 final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder,
                                 final Buffer<Record<Object>> buffer,
+                                final CircuitBreaker circuitBreaker,
                                 final PluginMetrics pluginMetrics,
                                 final String metricsPrefix,
                                 final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler) {
-        this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, pluginMetrics, metricsPrefix, true, requestAcknowledgementHandler);
+        this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, circuitBreaker, pluginMetrics, metricsPrefix, true,
+                requestAcknowledgementHandler);
     }
 
     public OTelTraceGrpcService(int bufferWriteTimeoutInMillis,
                                 final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder,
                                 final Buffer<Record<Object>> buffer,
+                                final CircuitBreaker circuitBreaker,
                                 final PluginMetrics pluginMetrics,
                                 final String metricsPrefix,
                                 final boolean splitExportRequestByTraceId,
@@ -100,6 +108,7 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
         this.requestAcknowledgementHandler = Objects.requireNonNull(requestAcknowledgementHandler);
         this.bufferWriteTimeoutInMillis = bufferWriteTimeoutInMillis;
         this.buffer = buffer;
+        this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
         this.splitExportRequestByTraceId = splitExportRequestByTraceId;
 
         if (metricsPrefix != null) {
@@ -135,6 +144,10 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
     }
 
     private void processRequest(final ExportTraceServiceRequest request, final StreamObserver<ExportTraceServiceResponse> responseObserver) {
+        if (circuitBreaker.isOpen()) {
+            throw new BufferWriteException("Circuit breaker is open.", new TimeoutException("Circuit breaker is open."));
+        }
+
         final Collection<Span> spans;
 
         try {

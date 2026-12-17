@@ -215,6 +215,10 @@ public class OpenSearchSinkConfig {
     private DlqConfiguration dlq;
 
     @Getter
+    @JsonProperty("drop_existing_documents_on_create")
+    private boolean dropExistingDocumentsOnCreate = false;
+
+    @Getter
     @JsonProperty("query_lookup")
     private QueryForExistingDocumentConfiguration queryExistingConfiguration;
 
@@ -381,4 +385,3 @@ public class OpenSearchSinkConfig {
         return indexAlias == null || !indexAlias.contains("${");
     }
 }
-

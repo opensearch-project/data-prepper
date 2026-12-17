@@ -132,7 +132,7 @@ class OTLPSourceAcknowledgementsTest {
             return mock(AcknowledgementSet.class);
         });
         objectUnderTest = new OTLPSource(createConfig(true, requestTimeoutMillis), pluginMetrics, pluginFactory, pipelineDescription,
-                acknowledgementSetManager);
+                acknowledgementSetManager, null);
         objectUnderTest.start(buffer);
     }
 
@@ -142,7 +142,7 @@ class OTLPSourceAcknowledgementsTest {
         when(pipelineDescription.getPipelineName()).thenReturn(UUID.randomUUID().toString());
         final OTLPSourceConfig config = createConfig(acknowledgments, REQUEST_TIMEOUT_MILLIS);
         final OTLPSource source = new OTLPSource(config, pluginMetrics, pluginFactory,
-                pipelineDescription, acknowledgementSetManager);
+                pipelineDescription, acknowledgementSetManager, null);
 
         assertThat(source.areAcknowledgementsEnabled(), equalTo(acknowledgments));
         assertThat(source.requiresStrictAcknowledgementValidation(), equalTo(acknowledgments));

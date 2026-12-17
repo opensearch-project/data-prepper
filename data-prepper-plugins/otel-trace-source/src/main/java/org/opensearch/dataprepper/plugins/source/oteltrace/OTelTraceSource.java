@@ -12,11 +12,15 @@ import com.linecorp.armeria.server.ServerBuilder;
 import com.linecorp.armeria.server.encoding.DecodingService;
 import com.linecorp.armeria.server.healthcheck.HealthCheckService;
 
+import io.micrometer.core.instrument.Counter;
+import org.opensearch.dataprepper.SourceCircuitBreaker;
+import org.opensearch.dataprepper.CircuitBreakerDecoratingHttpService;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.armeria.acknowledgements.RequestAcknowledgementHandler;
 import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManager;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPlugin;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPluginConstructor;
+import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
 import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.codec.ByteDecoder;
 import org.opensearch.dataprepper.model.configuration.PipelineDescription;
@@ -34,6 +38,7 @@ import org.opensearch.dataprepper.plugins.otel.codec.OTelProtoStandardCodec;
 import org.opensearch.dataprepper.plugins.otel.codec.OTelOutputFormat;
 import org.opensearch.dataprepper.plugins.source.oteltrace.grpc.GrpcService;
 import org.opensearch.dataprepper.plugins.source.oteltrace.http.HttpService;
+import org.opensearch.dataprepper.plugins.server.RetryInfoConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -59,29 +64,63 @@ public class OTelTraceSource implements Source<Record<Object>> {
     private final CertificateProviderFactory certificateProviderFactory;
     private final String pipelineName;
     private final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler;
+    private final SourceCircuitBreaker sourceCircuitBreaker;
     private Server server;
     private final ByteDecoder byteDecoder;
 
-    public OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig, final PluginMetrics pluginMetrics, final PluginFactory pluginFactory,
+    public OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig,
+                           final PluginMetrics pluginMetrics,
+                           final PluginFactory pluginFactory,
                            final PipelineDescription pipelineDescription) {
-        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, pipelineDescription, null);
+        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, new CertificateProviderFactory(oTelTraceSourceConfig),
+                pipelineDescription, null, null);
     }
 
     @DataPrepperPluginConstructor
-    public OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig, final PluginMetrics pluginMetrics, final PluginFactory pluginFactory,
-                           final PipelineDescription pipelineDescription, final AcknowledgementSetManager acknowledgementSetManager) {
-        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, new CertificateProviderFactory(oTelTraceSourceConfig), pipelineDescription,
-                acknowledgementSetManager);
+    public OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig,
+                           final PluginMetrics pluginMetrics,
+                           final PluginFactory pluginFactory,
+                           final PipelineDescription pipelineDescription,
+                           final AcknowledgementSetManager acknowledgementSetManager,
+                           final CircuitBreaker circuitBreaker) {
+        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, new CertificateProviderFactory(oTelTraceSourceConfig),
+                pipelineDescription, acknowledgementSetManager, circuitBreaker);
     }
 
-    OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig, final PluginMetrics pluginMetrics, final PluginFactory pluginFactory,
-                    final CertificateProviderFactory certificateProviderFactory, final PipelineDescription pipelineDescription) {
-        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null);
+    OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig,
+                    final PluginMetrics pluginMetrics,
+                    final PluginFactory pluginFactory,
+                    final CertificateProviderFactory certificateProviderFactory,
+                    final PipelineDescription pipelineDescription) {
+        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null, null);
     }
 
-    OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig, final PluginMetrics pluginMetrics, final PluginFactory pluginFactory,
-                    final CertificateProviderFactory certificateProviderFactory, final PipelineDescription pipelineDescription,
+    OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig,
+                    final PluginMetrics pluginMetrics,
+                    final PluginFactory pluginFactory,
+                    final CertificateProviderFactory certificateProviderFactory,
+                    final PipelineDescription pipelineDescription,
+                    final CircuitBreaker circuitBreaker) {
+        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null, circuitBreaker);
+    }
+
+    OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig,
+                    final PluginMetrics pluginMetrics,
+                    final PluginFactory pluginFactory,
+                    final CertificateProviderFactory certificateProviderFactory,
+                    final PipelineDescription pipelineDescription,
                     final AcknowledgementSetManager acknowledgementSetManager) {
+        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription,
+                acknowledgementSetManager, null);
+    }
+
+    OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig,
+                    final PluginMetrics pluginMetrics,
+                    final PluginFactory pluginFactory,
+                    final CertificateProviderFactory certificateProviderFactory,
+                    final PipelineDescription pipelineDescription,
+                    final AcknowledgementSetManager acknowledgementSetManager,
+                    final CircuitBreaker circuitBreaker) {
         oTelTraceSourceConfig.validateAndInitializeCertAndKeyFileInS3();
         this.requestAcknowledgementHandler = oTelTraceSourceConfig.isAcknowledgmentsEnabled()
                 ? Optional.of(new RequestAcknowledgementHandler(acknowledgementSetManager,
@@ -92,6 +131,7 @@ public class OTelTraceSource implements Source<Record<Object>> {
         this.pluginFactory = pluginFactory;
         this.certificateProviderFactory = certificateProviderFactory;
         this.pipelineName = pipelineDescription.getPipelineName();
+        this.sourceCircuitBreaker = new SourceCircuitBreaker(circuitBreaker);
         this.byteDecoder = new OTelTraceDecoder(oTelTraceSourceConfig.getOutputFormat());
     }
 
@@ -122,14 +162,20 @@ public class OTelTraceSource implements Source<Record<Object>> {
         }
 
         if (server == null) {
+            final CircuitBreaker circuitBreaker = sourceCircuitBreaker.forBuffer(buffer);
             ServerBuilder serverBuilder = Server.builder().port(oTelTraceSourceConfig.getPort(), inferProtocolFromConfig());
 
             configureHeadersAndHealthCheck(serverBuilder);
             configureTLS(serverBuilder);
             configureTaskExecutor(serverBuilder);
+            // Server-level decorator installed before services are registered so it gates BOTH
+            // the gRPC service and the additional HTTP service registered on the same builder.
+            // When the circuit breaker is open, requests are rejected (gRPC RESOURCE_EXHAUSTED or
+            // HTTP 429) before any request body is read, decompressed, or parsed.
+            configureCircuitBreaker(serverBuilder, circuitBreaker);
 
             final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder = (oTelTraceSourceConfig.getOutputFormat() == OTelOutputFormat.OPENSEARCH) ? new OTelProtoOpensearchCodec.OTelProtoDecoder() : new OTelProtoStandardCodec.OTelProtoDecoder();
-            configureGrpcService(serverBuilder, oTelProtoDecoder, buffer);
+            configureGrpcService(serverBuilder, oTelProtoDecoder, buffer, circuitBreaker);
 
             // needed until clarified if unframedRequests should survive
             if (!oTelTraceSourceConfig.enableUnframedRequests()) {
@@ -167,9 +213,13 @@ public class OTelTraceSource implements Source<Record<Object>> {
         }
     }
 
-    private void configureGrpcService(ServerBuilder serverBuilder, final OTelProtoCodec.OTelProtoDecoder otelProtoDecoder, Buffer<Record<Object>> buffer) {
-        com.linecorp.armeria.server.grpc.GrpcService grpcService = new GrpcService(pluginFactory, otelProtoDecoder, oTelTraceSourceConfig, pluginMetrics, pipelineName).create(buffer, serverBuilder,
-                requestAcknowledgementHandler);
+    private void configureGrpcService(final ServerBuilder serverBuilder,
+                                      final OTelProtoCodec.OTelProtoDecoder otelProtoDecoder,
+                                      final Buffer<Record<Object>> buffer,
+                                      final CircuitBreaker circuitBreaker) {
+        com.linecorp.armeria.server.grpc.GrpcService grpcService = new GrpcService(
+                pluginFactory, otelProtoDecoder, oTelTraceSourceConfig, pluginMetrics, pipelineName, circuitBreaker)
+                .create(buffer, serverBuilder, requestAcknowledgementHandler);
 
         if (CompressionOption.NONE.equals(oTelTraceSourceConfig.getCompression())) {
             serverBuilder.service(grpcService);
@@ -224,6 +274,19 @@ public class OTelTraceSource implements Source<Record<Object>> {
                 .threadNamePrefix(pipelineName + "-otel_trace")
                 .build();
         serverBuilder.blockingTaskExecutor(blockingTaskExecutor, true);
+    }
+
+    private void configureCircuitBreaker(final ServerBuilder serverBuilder,
+                                         final CircuitBreaker circuitBreaker) {
+        // Server-level decorator: wraps every service registered on this ServerBuilder
+        // (gRPC service + optional HTTP service). The authentication decorator is registered
+        // later and therefore runs first; both run before decompression and the handlers.
+        final RetryInfoConfig retryInfo = oTelTraceSourceConfig.getRetryInfo() != null
+                ? oTelTraceSourceConfig.getRetryInfo()
+                : new RetryInfoConfig();
+        final Counter requestsRejectedCounter = pluginMetrics.counter(CircuitBreakerDecoratingHttpService.REQUESTS_REJECTED);
+        serverBuilder.decorator(CircuitBreakerDecoratingHttpService.newDecorator(
+                circuitBreaker, retryInfo.getMinDelay(), retryInfo.getMaxDelay(), requestsRejectedCounter::increment));
     }
 
     @Override
