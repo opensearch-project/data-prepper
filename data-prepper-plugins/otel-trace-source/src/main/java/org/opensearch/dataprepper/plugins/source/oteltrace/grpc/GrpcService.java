@@ -69,12 +69,12 @@ public class GrpcService {
     }
 
     public com.linecorp.armeria.server.grpc.GrpcService create(Buffer<Record<Object>> buffer, ServerBuilder serverBuilder) {
-        return create(buffer, serverBuilder, Optional.empty());
+        return create(buffer, serverBuilder, null);
     }
 
     public com.linecorp.armeria.server.grpc.GrpcService create(final Buffer<Record<Object>> buffer,
                                                                final ServerBuilder serverBuilder,
-                                                               final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler) {
+                                                               final RequestAcknowledgementHandler requestAcknowledgementHandler) {
 
         final OTelTraceGrpcService oTelTraceGrpcService = new OTelTraceGrpcService(
                 (int)(oTelTraceSourceConfig.getRequestTimeoutInMillis() * 0.8),

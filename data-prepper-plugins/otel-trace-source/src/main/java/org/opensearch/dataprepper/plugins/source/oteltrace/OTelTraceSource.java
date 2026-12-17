@@ -63,7 +63,7 @@ public class OTelTraceSource implements Source<Record<Object>> {
     private final PluginFactory pluginFactory;
     private final CertificateProviderFactory certificateProviderFactory;
     private final String pipelineName;
-    private final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler;
+    private final RequestAcknowledgementHandler requestAcknowledgementHandler;
     private final SourceCircuitBreaker sourceCircuitBreaker;
     private Server server;
     private final ByteDecoder byteDecoder;
@@ -123,9 +123,9 @@ public class OTelTraceSource implements Source<Record<Object>> {
                     final CircuitBreaker circuitBreaker) {
         oTelTraceSourceConfig.validateAndInitializeCertAndKeyFileInS3();
         this.requestAcknowledgementHandler = oTelTraceSourceConfig.isAcknowledgmentsEnabled()
-                ? Optional.of(new RequestAcknowledgementHandler(acknowledgementSetManager,
-                        Duration.ofMillis(oTelTraceSourceConfig.getRequestTimeoutInMillis()), pluginMetrics))
-                : Optional.empty();
+                ? new RequestAcknowledgementHandler(acknowledgementSetManager,
+                        Duration.ofMillis(oTelTraceSourceConfig.getRequestTimeoutInMillis()), pluginMetrics)
+                : null;
         this.oTelTraceSourceConfig = oTelTraceSourceConfig;
         this.pluginMetrics = pluginMetrics;
         this.pluginFactory = pluginFactory;
@@ -147,7 +147,7 @@ public class OTelTraceSource implements Source<Record<Object>> {
 
     @Override
     public Optional<Duration> getAcknowledgementTimeout() {
-        return requestAcknowledgementHandler.map(RequestAcknowledgementHandler::getRequestTimeout);
+        return Optional.ofNullable(requestAcknowledgementHandler).map(RequestAcknowledgementHandler::getRequestTimeout);
     }
 
     @Override
@@ -292,10 +292,10 @@ public class OTelTraceSource implements Source<Record<Object>> {
     @Override
     public void stop() {
         if (server != null) {
-            requestAcknowledgementHandler.ifPresent(handler -> {
-                handler.prepareForShutdown();
-                handler.awaitPendingRequests(Duration.ofMillis(oTelTraceSourceConfig.getRequestTimeoutInMillis()));
-            });
+            if (requestAcknowledgementHandler != null) {
+                requestAcknowledgementHandler.prepareForShutdown();
+                requestAcknowledgementHandler.awaitPendingRequests(Duration.ofMillis(oTelTraceSourceConfig.getRequestTimeoutInMillis()));
+            }
             try {
                 server.stop().get();
             } catch (ExecutionException ex) {

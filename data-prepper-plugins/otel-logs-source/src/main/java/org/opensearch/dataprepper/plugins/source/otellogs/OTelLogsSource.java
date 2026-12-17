@@ -85,7 +85,7 @@ public class OTelLogsSource implements Source<Record<Object>> {
     private final PluginFactory pluginFactory;
     private final SourceCircuitBreaker sourceCircuitBreaker;
     final Counter requestsTooLargeCounter;
-    private final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler;
+    private final RequestAcknowledgementHandler requestAcknowledgementHandler;
     private Server server;
 
     public OTelLogsSource(final OTelLogsSourceConfig oTelLogsSourceConfig,
@@ -143,9 +143,9 @@ public class OTelLogsSource implements Source<Record<Object>> {
                    final CircuitBreaker circuitBreaker) {
         oTelLogsSourceConfig.validateAndInitializeCertAndKeyFileInS3();
         this.requestAcknowledgementHandler = oTelLogsSourceConfig.isAcknowledgmentsEnabled()
-                ? Optional.of(new RequestAcknowledgementHandler(acknowledgementSetManager,
-                        Duration.ofMillis(oTelLogsSourceConfig.getRequestTimeoutInMillis()), pluginMetrics))
-                : Optional.empty();
+                ? new RequestAcknowledgementHandler(acknowledgementSetManager,
+                        Duration.ofMillis(oTelLogsSourceConfig.getRequestTimeoutInMillis()), pluginMetrics)
+                : null;
         this.oTelLogsSourceConfig = oTelLogsSourceConfig;
         this.pluginMetrics = pluginMetrics;
         this.certificateProviderFactory = certificateProviderFactory;
@@ -168,7 +168,7 @@ public class OTelLogsSource implements Source<Record<Object>> {
 
     @Override
     public Optional<Duration> getAcknowledgementTimeout() {
-        return requestAcknowledgementHandler.map(RequestAcknowledgementHandler::getRequestTimeout);
+        return Optional.ofNullable(requestAcknowledgementHandler).map(RequestAcknowledgementHandler::getRequestTimeout);
     }
 
     @Override
@@ -365,10 +365,10 @@ public class OTelLogsSource implements Source<Record<Object>> {
     @Override
     public void stop() {
         if (server != null) {
-            requestAcknowledgementHandler.ifPresent(handler -> {
-                handler.prepareForShutdown();
-                handler.awaitPendingRequests(Duration.ofMillis(oTelLogsSourceConfig.getRequestTimeoutInMillis()));
-            });
+            if (requestAcknowledgementHandler != null) {
+                requestAcknowledgementHandler.prepareForShutdown();
+                requestAcknowledgementHandler.awaitPendingRequests(Duration.ofMillis(oTelLogsSourceConfig.getRequestTimeoutInMillis()));
+            }
             try {
                 server.stop().get();
             } catch (ExecutionException ex) {

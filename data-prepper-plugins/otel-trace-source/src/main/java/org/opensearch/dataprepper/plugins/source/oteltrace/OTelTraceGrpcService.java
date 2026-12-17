@@ -36,7 +36,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
@@ -54,7 +53,7 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
     public static final String REQUEST_PROCESS_DURATION = "requestProcessDuration";
 
     private final int bufferWriteTimeoutInMillis;
-    private final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler;
+    private final RequestAcknowledgementHandler requestAcknowledgementHandler;
     private final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder;
     private final Buffer<Record<Object>> buffer;
     private final CircuitBreaker circuitBreaker;
@@ -83,7 +82,7 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
                                 final String metricsPrefix,
                                 final boolean splitExportRequestByTraceId) {
         this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, circuitBreaker, pluginMetrics, metricsPrefix, splitExportRequestByTraceId,
-                Optional.empty());
+                null);
     }
 
     public OTelTraceGrpcService(int bufferWriteTimeoutInMillis,
@@ -92,7 +91,7 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
                                 final CircuitBreaker circuitBreaker,
                                 final PluginMetrics pluginMetrics,
                                 final String metricsPrefix,
-                                final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler) {
+                                final RequestAcknowledgementHandler requestAcknowledgementHandler) {
         this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, circuitBreaker, pluginMetrics, metricsPrefix, true,
                 requestAcknowledgementHandler);
     }
@@ -104,8 +103,8 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
                                 final PluginMetrics pluginMetrics,
                                 final String metricsPrefix,
                                 final boolean splitExportRequestByTraceId,
-                                final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler) {
-        this.requestAcknowledgementHandler = Objects.requireNonNull(requestAcknowledgementHandler);
+                                final RequestAcknowledgementHandler requestAcknowledgementHandler) {
+        this.requestAcknowledgementHandler = requestAcknowledgementHandler;
         this.bufferWriteTimeoutInMillis = bufferWriteTimeoutInMillis;
         this.buffer = buffer;
         this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
@@ -162,9 +161,9 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
         final List<Record<Object>> records = byteBuffer
                 ? Collections.emptyList()
                 : spans.stream().map(span -> new Record<Object>(span)).collect(Collectors.toList());
-        final Optional<PendingRequestAcknowledgement> pendingAcknowledgement = byteBuffer
-                ? Optional.empty()
-                : requestAcknowledgementHandler.map(handler -> handler.create(requestContext, records));
+        final PendingRequestAcknowledgement pendingAcknowledgement = byteBuffer || requestAcknowledgementHandler == null
+                ? null
+                : requestAcknowledgementHandler.create(requestContext, records);
         final CompletableFuture<Void> acknowledged;
         try {
             if (byteBuffer) {
@@ -179,9 +178,11 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
             } else {
                 buffer.writeAll(records, bufferWriteTimeoutInMillis);
             }
-            acknowledged = pendingAcknowledgement.map(PendingRequestAcknowledgement::complete).orElse(null);
+            acknowledged = pendingAcknowledgement == null ? null : pendingAcknowledgement.complete();
         } catch (final Exception e) {
-            pendingAcknowledgement.ifPresent(PendingRequestAcknowledgement::abandon);
+            if (pendingAcknowledgement != null) {
+                pendingAcknowledgement.abandon();
+            }
             if (ServiceRequestContext.current().isTimedOut()) {
                 LOG.warn("Exception writing to buffer but request already timed out.", e);
                 return;
@@ -197,7 +198,7 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
         }
 
         if (acknowledged != null) {
-            requestAcknowledgementHandler.get().respondWhenAcknowledged(acknowledged, requestContext, responseObserver,
+            requestAcknowledgementHandler.respondWhenAcknowledged(acknowledged, requestContext, responseObserver,
                     ExportTraceServiceResponse.newBuilder().build(), successRequestsCounter::increment);
             return;
         }

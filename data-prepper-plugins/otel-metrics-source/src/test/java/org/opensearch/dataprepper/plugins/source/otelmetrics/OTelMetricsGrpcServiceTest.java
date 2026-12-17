@@ -48,7 +48,6 @@ import io.micrometer.core.instrument.util.IOUtils;
 
 import java.time.Instant;
 import java.util.Collection;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.Collections;
 import java.util.List;
@@ -228,7 +227,7 @@ public class OTelMetricsGrpcServiceTest {
         when(requestAcknowledgementHandler.create(eq(serviceRequestContext), any())).thenReturn(pendingAcknowledgement);
         when(pendingAcknowledgement.complete()).thenReturn(acknowledged);
         sut = new OTelMetricsGrpcService(bufferWriteTimeoutInMillis, new OTelProtoOpensearchCodec.OTelProtoDecoder(), buffer,
-                () -> false, null, mockPluginMetrics, null, Optional.of(requestAcknowledgementHandler));
+                () -> false, null, mockPluginMetrics, null, requestAcknowledgementHandler);
 
         try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
             mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
@@ -252,7 +251,7 @@ public class OTelMetricsGrpcServiceTest {
         when(requestAcknowledgementHandler.create(eq(serviceRequestContext), any())).thenReturn(pendingAcknowledgement);
         doThrow(new TimeoutException()).when(buffer).writeAll(any(Collection.class), anyInt());
         sut = new OTelMetricsGrpcService(bufferWriteTimeoutInMillis, new OTelProtoOpensearchCodec.OTelProtoDecoder(), buffer,
-                () -> false, null, mockPluginMetrics, null, Optional.of(requestAcknowledgementHandler));
+                () -> false, null, mockPluginMetrics, null, requestAcknowledgementHandler);
 
         try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
             mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
@@ -270,7 +269,7 @@ public class OTelMetricsGrpcServiceTest {
         when(requestAcknowledgementHandler.create(eq(serviceRequestContext), any()))
                 .thenThrow(new SourceShuttingDownException(UUID.randomUUID().toString()));
         sut = new OTelMetricsGrpcService(bufferWriteTimeoutInMillis, new OTelProtoOpensearchCodec.OTelProtoDecoder(), buffer,
-                () -> false, null, mockPluginMetrics, null, Optional.of(requestAcknowledgementHandler));
+                () -> false, null, mockPluginMetrics, null, requestAcknowledgementHandler);
 
         try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
             mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);

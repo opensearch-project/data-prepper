@@ -63,7 +63,6 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -451,7 +450,7 @@ public class OTelLogsGrpcServiceTest {
         when(requestAcknowledgementHandler.create(eq(serviceRequestContext), any())).thenReturn(pendingAcknowledgement);
         when(pendingAcknowledgement.complete()).thenReturn(acknowledged);
         objectUnderTest = new OTelLogsGrpcService(bufferWriteTimeoutInMillis, new OTelProtoOpensearchCodec.OTelProtoDecoder(), buffer,
-                () -> false, mockPluginMetrics, null, Optional.of(requestAcknowledgementHandler));
+                () -> false, mockPluginMetrics, null, requestAcknowledgementHandler);
 
         try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
             mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
@@ -476,7 +475,7 @@ public class OTelLogsGrpcServiceTest {
         when(requestAcknowledgementHandler.create(eq(serviceRequestContext), any())).thenReturn(pendingAcknowledgement);
         doThrow(new TimeoutException()).when(buffer).writeAll(any(Collection.class), anyInt());
         objectUnderTest = new OTelLogsGrpcService(bufferWriteTimeoutInMillis, new OTelProtoOpensearchCodec.OTelProtoDecoder(), buffer,
-                () -> false, mockPluginMetrics, null, Optional.of(requestAcknowledgementHandler));
+                () -> false, mockPluginMetrics, null, requestAcknowledgementHandler);
 
         try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
             mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
@@ -493,7 +492,7 @@ public class OTelLogsGrpcServiceTest {
         final RequestAcknowledgementHandler requestAcknowledgementHandler = mock(RequestAcknowledgementHandler.class);
         when(buffer.isByteBuffer()).thenReturn(true);
         objectUnderTest = new OTelLogsGrpcService(bufferWriteTimeoutInMillis, new OTelProtoOpensearchCodec.OTelProtoDecoder(), buffer,
-                () -> false, mockPluginMetrics, null, Optional.of(requestAcknowledgementHandler));
+                () -> false, mockPluginMetrics, null, requestAcknowledgementHandler);
 
         try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
             mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);

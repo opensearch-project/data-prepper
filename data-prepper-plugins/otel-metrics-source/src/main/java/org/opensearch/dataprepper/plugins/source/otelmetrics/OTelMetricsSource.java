@@ -56,7 +56,7 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
     private final PluginMetrics pluginMetrics;
     private final GrpcAuthenticationProvider authenticationProvider;
     private final CertificateProviderFactory certificateProviderFactory;
-    private final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler;
+    private final RequestAcknowledgementHandler requestAcknowledgementHandler;
     private final SourceCircuitBreaker sourceCircuitBreaker;
     private final ByteDecoder byteDecoder;
     private Server server;
@@ -116,9 +116,9 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
                       final CircuitBreaker circuitBreaker) {
         oTelMetricsSourceConfig.validateAndInitializeCertAndKeyFileInS3();
         this.requestAcknowledgementHandler = oTelMetricsSourceConfig.isAcknowledgmentsEnabled()
-                ? Optional.of(new RequestAcknowledgementHandler(acknowledgementSetManager,
-                        Duration.ofMillis(oTelMetricsSourceConfig.getRequestTimeoutInMillis()), pluginMetrics))
-                : Optional.empty();
+                ? new RequestAcknowledgementHandler(acknowledgementSetManager,
+                        Duration.ofMillis(oTelMetricsSourceConfig.getRequestTimeoutInMillis()), pluginMetrics)
+                : null;
         this.oTelMetricsSourceConfig = oTelMetricsSourceConfig;
         this.pluginMetrics = pluginMetrics;
         this.certificateProviderFactory = certificateProviderFactory;
@@ -140,7 +140,7 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
 
     @Override
     public Optional<Duration> getAcknowledgementTimeout() {
-        return requestAcknowledgementHandler.map(RequestAcknowledgementHandler::getRequestTimeout);
+        return Optional.ofNullable(requestAcknowledgementHandler).map(RequestAcknowledgementHandler::getRequestTimeout);
     }
 
     @Override
@@ -203,10 +203,10 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
     @Override
     public void stop() {
         if (server != null) {
-            requestAcknowledgementHandler.ifPresent(handler -> {
-                handler.prepareForShutdown();
-                handler.awaitPendingRequests(Duration.ofMillis(oTelMetricsSourceConfig.getRequestTimeoutInMillis()));
-            });
+            if (requestAcknowledgementHandler != null) {
+                requestAcknowledgementHandler.prepareForShutdown();
+                requestAcknowledgementHandler.awaitPendingRequests(Duration.ofMillis(oTelMetricsSourceConfig.getRequestTimeoutInMillis()));
+            }
             try {
                 server.stop().get();
             } catch (ExecutionException ex) {
