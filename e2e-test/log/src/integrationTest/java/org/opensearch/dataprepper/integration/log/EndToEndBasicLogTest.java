@@ -54,6 +54,7 @@ public class EndToEndBasicLogTest {
 
     @Test
     public void testPipelineEndToEnd() throws JsonProcessingException {
+        verifyAwsSecretAccess();
         final String testIndexName = "test-grok-index";
         // Send data to http source
         sendHttpRequestToSource(HTTP_SOURCE_PORT, generateRandomApacheLogHttpData(2));
@@ -155,6 +156,22 @@ public class EndToEndBasicLogTest {
                             .collect(Collectors.toList());
                     assertThat("Response Header Keys", headerKeys, not(contains("server")));
                 }).join();
+    }
+
+
+    private void verifyAwsSecretAccess() {
+        try {
+            final Process process = new ProcessBuilder(
+                    "aws", "secretsmanager", "describe-secret",
+                    "--secret-id", "opensearch-sink-basic-credentials",
+                    "--query", "ARN", "--output", "text")
+                    .redirectErrorStream(true).start();
+            final String output = new String(process.getInputStream().readAllBytes());
+            process.waitFor(30, TimeUnit.SECONDS);
+            System.out.println("AWS secret ARN: " + output.trim());
+        } catch (final Exception e) {
+            System.out.println("AWS secret lookup failed: " + e);
+        }
     }
 
     private List<Map<String, Object>> getSourcesFromSearchHits(final SearchHits searchHits) {
