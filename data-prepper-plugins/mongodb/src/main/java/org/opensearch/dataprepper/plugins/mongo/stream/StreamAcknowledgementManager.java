@@ -164,15 +164,14 @@ public class StreamAcknowledgementManager {
         ackStatus.put(resumeToken, checkpointStatus);
         LOG.debug("Creating acknowledgment for resumeToken {}", checkpointStatus.getResumeToken());
         return Optional.of(acknowledgementSetManager.create((result) -> {
-            final CheckpointStatus ackCheckpointStatus = ackStatus.get(resumeToken);
-            ackCheckpointStatus.setAcknowledgedTimestamp(Instant.now().toEpochMilli());
+            checkpointStatus.setAcknowledgedTimestamp(Instant.now().toEpochMilli());
             if (result) {
                 this.positiveAcknowledgementSets.increment();
-                ackCheckpointStatus.setAcknowledged(CheckpointStatus.AcknowledgmentStatus.POSITIVE_ACK);
+                checkpointStatus.setAcknowledged(CheckpointStatus.AcknowledgmentStatus.POSITIVE_ACK);
                 LOG.debug("Received acknowledgment of completion from sink for checkpoint {}", resumeToken);
             } else {
                 this.negativeAcknowledgementSets.increment();
-                ackCheckpointStatus.setAcknowledged(CheckpointStatus.AcknowledgmentStatus.NEGATIVE_ACK);
+                checkpointStatus.setAcknowledged(CheckpointStatus.AcknowledgmentStatus.NEGATIVE_ACK);
                 LOG.warn("Negative acknowledgment received for checkpoint {}, resetting checkpoint", resumeToken);
                 // default CheckpointStatus acknowledged value is false. The monitorCheckpoints method will time out
                 // and reprocess stream from last successful checkpoint in the order.
