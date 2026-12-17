@@ -70,6 +70,7 @@ public class LeaderScheduler implements Runnable {
                         // Not giving up will make this to continue hold on to an ownership expired record which will create inconsistent state issues
                         // if you are not the owner in ddb table, then you are not supposed to hold the ownership
                         leaderPartition = null;
+                        crawler.onLeadershipLost();
                         LOG.error("Failed to save Leader partition state. This process will retry.");
                     }
                 }
@@ -85,6 +86,7 @@ public class LeaderScheduler implements Runnable {
         LOG.warn("Quitting Leader Scheduler");
         if (leaderPartition != null) {
             coordinator.giveUpPartition(leaderPartition);
+            crawler.onLeadershipLost();
         }
     }
 

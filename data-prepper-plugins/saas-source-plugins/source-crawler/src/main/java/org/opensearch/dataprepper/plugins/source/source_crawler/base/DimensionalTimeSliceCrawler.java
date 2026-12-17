@@ -7,6 +7,8 @@ import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSet;
 import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.event.Event;
 import org.opensearch.dataprepper.model.record.Record;
+import org.opensearch.dataprepper.model.source.SourceCompleteness;
+import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 import org.opensearch.dataprepper.model.source.coordinator.enhanced.EnhancedSourceCoordinator;
 import org.opensearch.dataprepper.plugins.source.source_crawler.coordination.partition.LeaderPartition;
 import org.opensearch.dataprepper.plugins.source.source_crawler.coordination.partition.SaasSourcePartition;
@@ -20,7 +22,9 @@ import javax.inject.Named;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -52,6 +56,7 @@ public class DimensionalTimeSliceCrawler implements Crawler<DimensionalTimeSlice
     private final AtomicLong localPartitionCounter = new AtomicLong(0);
     private final Duration partitionCreationWait;
     private List<String> dimensionTypes;
+    private volatile DimensionalTimeSliceCompletenessReporter completenessReporter;
     private static final String LAST_UPDATED_KEY = "last_updated|";
 
     /**
@@ -101,11 +106,67 @@ public class DimensionalTimeSliceCrawler implements Crawler<DimensionalTimeSlice
     }
 
     /**
+     * Starts reporting acknowledged completeness, one scope per dimension type. Completeness is
+     * reported only when acknowledgments are enabled, because a worker partition is completed
+     * without acknowledgement otherwise. Must be called after {@link #initialize(List)} and before
+     * the source starts.
+     * <p>
+     * Only the leader reports. On every crawl it reports, for each dimension type, the start of the
+     * oldest window that is not proven completed, or the end of the newest window when every window
+     * is. A window that keeps failing therefore holds completeness at its start until it is
+     * delivered. Values never get ahead of the configured partition creation wait, because windows
+     * are only created once they are that far in the past. See
+     * {@link DimensionalTimeSliceCompletenessReporter} for how completion is proven.
+     *
+     * @param sourceCompletenessFactory the factory injected into the source plugin
+     * @param sourceConfig              the source configuration
+     * @since 2.18
+     */
+    public void enableCompleteness(final SourceCompletenessFactory sourceCompletenessFactory,
+                                   final CrawlerSourceConfig sourceConfig) {
+        Objects.requireNonNull(sourceCompletenessFactory, "sourceCompletenessFactory must not be null");
+        Objects.requireNonNull(sourceConfig, "sourceConfig must not be null");
+        if (dimensionTypes == null) {
+            throw new IllegalStateException("Crawler must be initialized before enabling completeness");
+        }
+        if (!sourceCompletenessFactory.isEnabled()) {
+            return;
+        }
+        if (!sourceConfig.isAcknowledgments()) {
+            log.info("Completeness metrics are not reported because they require acknowledgments");
+            return;
+        }
+        final Map<String, SourceCompleteness> trackers = new LinkedHashMap<>();
+        for (final String dimensionType : dimensionTypes) {
+            trackers.put(dimensionType, sourceCompletenessFactory.create(dimensionType, sourceConfig.getLeaseInterval()));
+        }
+        completenessReporter = new DimensionalTimeSliceCompletenessReporter(trackers);
+    }
+
+    /**
+     * Releases every dimension so that a node that is no longer the leader stops reporting.
+     */
+    @Override
+    public void onLeadershipLost() {
+        final DimensionalTimeSliceCompletenessReporter reporter = completenessReporter;
+        if (reporter != null) {
+            reporter.leadershipLost();
+        }
+    }
+
+    /**
      * Creates partitions for the current crawl cycle. For historical pulls, creates time-based partitions
      * for each dimension type. For incremental sync, creates one partition per dimension type.
      */
     @Override
     public Instant crawl(LeaderPartition leaderPartition, EnhancedSourceCoordinator coordinator) {
+        // Report before creating this crawl's partitions, so the leader state matches the windows
+        // that exist when the report is computed.
+        final DimensionalTimeSliceCompletenessReporter reporter = completenessReporter;
+        if (reporter != null) {
+            reporter.report((DimensionalTimeSliceLeaderProgressState) leaderPartition.getProgressState().get(), coordinator);
+        }
+
         long startCount = localPartitionCounter.get();
 
         Instant latestModifiedTime = createPartitions(leaderPartition, coordinator);
@@ -243,6 +304,10 @@ public class DimensionalTimeSliceCrawler implements Crawler<DimensionalTimeSlice
 
             SaasSourcePartition partition = new SaasSourcePartition(workerState, LAST_UPDATED_KEY + UUID.randomUUID());
             coordinator.createPartition(partition);
+            final DimensionalTimeSliceCompletenessReporter reporter = completenessReporter;
+            if (reporter != null) {
+                reporter.windowCreated(partition.getPartitionKey(), dimensionType, startTime);
+            }
             
             // Increment both counters for reliability
             partitionsCreatedCounter.increment();

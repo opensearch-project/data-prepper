@@ -20,6 +20,7 @@ import org.opensearch.dataprepper.model.source.SourceCompleteness;
 import java.time.Duration;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.instanceOf;
@@ -83,6 +84,11 @@ class DefaultSourceCompletenessFactoryTest {
     @Test
     void create_with_null_poll_interval_throws() {
         assertThrows(NullPointerException.class, () -> objectUnderTest.create("orders", null));
+    }
+
+    @Test
+    void isEnabled_returns_true() {
+        assertThat(objectUnderTest.isEnabled(), equalTo(true));
     }
 
     @Test

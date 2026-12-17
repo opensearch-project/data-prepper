@@ -155,7 +155,7 @@ public class KafkaSource implements Source<Record<Event>> {
             KafkaSecurityConfigurer.setAuthProperties(authProperties, sourceConfig, awsCredentialsSupplier, LOG);
             sourceConfig.getTopics().forEach(topic -> {
                 consumerGroupID = topic.getGroupId();
-                if (sourceCompletenessFactory != null && !KafkaCustomConsumer.isCompletenessTracked(
+                if (sourceCompletenessFactory != null && sourceCompletenessFactory.isEnabled() && !KafkaCustomConsumer.isCompletenessTracked(
                         sourceCompletenessFactory, sourceConfig.getAcknowledgementsEnabled(), topic)) {
                     LOG.info("Topic {} does not report completeness metrics, which require acknowledgments and auto_commit disabled",
                             topic.getName());
