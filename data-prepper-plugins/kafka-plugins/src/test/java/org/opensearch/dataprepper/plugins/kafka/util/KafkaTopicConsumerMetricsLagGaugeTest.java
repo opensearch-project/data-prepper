@@ -23,8 +23,10 @@ import org.opensearch.dataprepper.metrics.PluginMetrics;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.Mockito.mock;
@@ -160,5 +162,19 @@ public class KafkaTopicConsumerMetricsLagGaugeTest {
         topicMetrics.clearPartitionLag(3);
 
         assertThat(lagGaugeValue("3"), closeTo(0.0, 0.001));
+    }
+
+    @Test
+    public void clearPartitionLag_makes_getPartitionLag_empty_until_the_next_update() {
+        final KafkaTopicConsumerMetrics topicMetrics = newTopicMetrics();
+        final KafkaConsumer consumer = consumerWithPartitionLag("3", 42.0);
+        topicMetrics.register(consumer);
+        topicMetrics.update(consumer);
+
+        topicMetrics.clearPartitionLag(3);
+        assertThat(topicMetrics.getPartitionLag(3), equalTo(Optional.empty()));
+
+        topicMetrics.update(consumer);
+        assertThat(topicMetrics.getPartitionLag(3), equalTo(Optional.of(42.0)));
     }
 }

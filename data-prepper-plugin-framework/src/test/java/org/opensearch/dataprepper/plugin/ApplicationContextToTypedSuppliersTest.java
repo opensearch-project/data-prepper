@@ -23,6 +23,7 @@ import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasKey;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class ApplicationContextToTypedSuppliersTest {
@@ -38,12 +39,19 @@ class ApplicationContextToTypedSuppliersTest {
     @Mock
     private CircuitBreaker circuitBreaker;
 
+    @Mock
+    private ExperimentalConfigurationContainer experimentalConfigurationContainer;
+
+    @Mock
+    private ExperimentalConfiguration experimentalConfiguration;
+
     private ApplicationContextToTypedSuppliers createObjectUnderTest() {
         return new ApplicationContextToTypedSuppliers(
                 eventFactory,
                 eventKeyFactory,
                 acknowledgementSetManager,
-                circuitBreaker
+                circuitBreaker,
+                experimentalConfigurationContainer
         );
     }
 
@@ -63,7 +71,7 @@ class ApplicationContextToTypedSuppliersTest {
     void getArgumentsSuppliers_returns_map_with_expected_classes() {
         final Map<Class<?>, Supplier<Object>> argumentsSuppliers = createObjectUnderTest().getArgumentsSuppliers();
 
-        assertThat(argumentsSuppliers.size(), equalTo(4));
+        assertThat(argumentsSuppliers.size(), equalTo(5));
 
         assertThat(argumentsSuppliers, hasKey(EventFactory.class));
         assertThat(argumentsSuppliers.get(EventFactory.class), notNullValue());
@@ -80,6 +88,20 @@ class ApplicationContextToTypedSuppliersTest {
         assertThat(argumentsSuppliers, hasKey(CircuitBreaker.class));
         assertThat(argumentsSuppliers.get(CircuitBreaker.class), notNullValue());
         assertThat(argumentsSuppliers.get(CircuitBreaker.class).get(), equalTo(circuitBreaker));
+
+        when(experimentalConfigurationContainer.getExperimental()).thenReturn(experimentalConfiguration);
+        assertThat(argumentsSuppliers, hasKey(ExperimentalConfiguration.class));
+        assertThat(argumentsSuppliers.get(ExperimentalConfiguration.class), notNullValue());
+        assertThat(argumentsSuppliers.get(ExperimentalConfiguration.class).get(), equalTo(experimentalConfiguration));
+    }
+
+    @Test
+    void getArgumentsSuppliers_supplies_null_ExperimentalConfiguration_without_a_container() {
+        experimentalConfigurationContainer = null;
+
+        final Map<Class<?>, Supplier<Object>> argumentsSuppliers = createObjectUnderTest().getArgumentsSuppliers();
+
+        assertThat(argumentsSuppliers.get(ExperimentalConfiguration.class).get(), nullValue());
     }
 
     @Test
@@ -88,7 +110,7 @@ class ApplicationContextToTypedSuppliersTest {
 
         final Map<Class<?>, Supplier<Object>> argumentsSuppliers = createObjectUnderTest().getArgumentsSuppliers();
 
-        assertThat(argumentsSuppliers.size(), equalTo(4));
+        assertThat(argumentsSuppliers.size(), equalTo(5));
 
         assertThat(argumentsSuppliers, hasKey(EventFactory.class));
         assertThat(argumentsSuppliers.get(EventFactory.class), notNullValue());
