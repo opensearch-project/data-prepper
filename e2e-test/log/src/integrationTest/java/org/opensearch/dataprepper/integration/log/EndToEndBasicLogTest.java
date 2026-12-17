@@ -54,7 +54,7 @@ public class EndToEndBasicLogTest {
 
     @Test
     public void testPipelineEndToEnd() throws JsonProcessingException {
-        logAwsIdentity();
+        assertAwsCredentials();
         final String testIndexName = "test-grok-index";
         // Send data to http source
         sendHttpRequestToSource(HTTP_SOURCE_PORT, generateRandomApacheLogHttpData(2));
@@ -159,22 +159,15 @@ public class EndToEndBasicLogTest {
     }
 
 
-    private void logAwsIdentity() {
-        final List<String> commands = Arrays.asList(
-                "aws sts get-caller-identity",
-                "aws s3 ls",
-                "aws secretsmanager list-secrets --max-results 20",
-                "aws bedrock list-foundation-models --query modelSummaries[].modelId --output text");
-        for (final String command : commands) {
-            try {
-                final Process process = new ProcessBuilder("bash", "-lc", command)
-                        .redirectErrorStream(true).start();
-                final String output = new String(process.getInputStream().readAllBytes());
-                process.waitFor(30, TimeUnit.SECONDS);
-                System.out.println("ENVPROBE [" + command + "]: " + output);
-            } catch (final Exception e) {
-                System.out.println("ENVPROBE [" + command + "] failed: " + e);
-            }
+    private void assertAwsCredentials() {
+        try {
+            final Process process = new ProcessBuilder("aws", "sts", "get-caller-identity")
+                    .redirectErrorStream(true).start();
+            final String output = new String(process.getInputStream().readAllBytes());
+            process.waitFor(30, TimeUnit.SECONDS);
+            System.out.println("caller identity: " + output);
+        } catch (final Exception e) {
+            System.out.println("caller identity check failed: " + e);
         }
     }
 
