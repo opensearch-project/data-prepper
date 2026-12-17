@@ -38,7 +38,6 @@ import org.opensearch.dataprepper.model.event.EventMetadata;
 import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.log.JacksonLog;
 import org.opensearch.dataprepper.model.record.Record;
-import org.opensearch.dataprepper.model.source.CompletenessDelivery;
 import org.opensearch.dataprepper.model.source.SourceCompleteness;
 import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 import org.opensearch.dataprepper.plugins.codec.CompressionOption;
@@ -181,12 +180,11 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
         this.authFailureAttempts = 0;
         this.compressionConfig = (compressionConfig == null) ? CompressionOption.NONE : compressionConfig;
         this.batchEndTimestamps = new HashMap<>();
-        // Completeness is reported after a successful commitSync. With auto_commit the consumer never
-        // learns when offsets are committed, so auto_commit topics are left out of completeness.
-        if (sourceCompletenessFactory != null && !topicConfig.getAutoCommit()) {
-            final CompletenessDelivery delivery = acknowledgementsEnabled
-                    ? CompletenessDelivery.ACKNOWLEDGED : CompletenessDelivery.BUFFERED;
-            this.sourceCompleteness = sourceCompletenessFactory.create(topicConfig.getMaxPollInterval(), delivery);
+        // Completeness is reported per topic after a successful commitSync of acknowledged offsets.
+        // Without acknowledgements, or with auto_commit, offsets are committed without acknowledgement,
+        // so those topics are left out of completeness.
+        if (isCompletenessTracked(sourceCompletenessFactory, acknowledgementsEnabled, topicConfig)) {
+            this.sourceCompleteness = sourceCompletenessFactory.create(topicName, topicConfig.getMaxPollInterval());
         } else {
             this.sourceCompleteness = null;
         }
@@ -203,6 +201,17 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
                                final KafkaTopicConsumerMetrics topicMetrics,
                                final PauseConsumePredicate pauseConsumePredicate) {
         this(consumer, shutdownInProgress, buffer, consumerConfig, topicConfig, schemaType, acknowledgementSetManager, byteDecoder, topicMetrics, pauseConsumePredicate, CompressionOption.NONE, false);
+    }
+
+    /**
+     * Whether a topic reports completeness: a factory is available, end-to-end acknowledgements are
+     * on, and offsets are committed by the consumer rather than by auto_commit.
+     */
+    public static boolean isCompletenessTracked(final SourceCompletenessFactory sourceCompletenessFactory,
+                                                final boolean acknowledgementsEnabled,
+                                                final TopicConsumerConfig topicConfig) {
+        return sourceCompletenessFactory != null && acknowledgementsEnabled
+                && !Boolean.TRUE.equals(topicConfig.getAutoCommit());
     }
 
     KafkaTopicConsumerMetrics getTopicMetrics() {

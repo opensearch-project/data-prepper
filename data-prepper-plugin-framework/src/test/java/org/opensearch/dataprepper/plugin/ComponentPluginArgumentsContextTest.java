@@ -12,7 +12,6 @@ import org.opensearch.dataprepper.model.plugin.InvalidPluginDefinitionException;
 import org.opensearch.dataprepper.model.plugin.PluginConfigObservable;
 import org.opensearch.dataprepper.model.plugin.PluginFactory;
 import org.opensearch.dataprepper.model.sink.SinkContext;
-import org.opensearch.dataprepper.model.source.CompletenessDelivery;
 import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -322,11 +321,8 @@ class ComponentPluginArgumentsContextTest {
         // Set up experimental configuration to enable completeness metrics
         final ExperimentalConfiguration experimentalConfiguration = mock(ExperimentalConfiguration.class);
         when(experimentalConfiguration.isCompletenessMetricsEnabled()).thenReturn(true);
-        final ExperimentalConfigurationContainer container = mock(ExperimentalConfigurationContainer.class);
-        when(container.getExperimental()).thenReturn(experimentalConfiguration);
-
         final Map<Class<?>, Supplier<Object>> additionalSuppliers = new HashMap<>();
-        additionalSuppliers.put(ExperimentalConfigurationContainer.class, () -> container);
+        additionalSuppliers.put(ExperimentalConfiguration.class, () -> experimentalConfiguration);
 
         final ComponentPluginArgumentsContext objectUnderTest = new ComponentPluginArgumentsContext.Builder()
                 .withPluginSetting(pluginSetting)
@@ -346,12 +342,12 @@ class ComponentPluginArgumentsContextTest {
             assertThat(arguments[0], instanceOf(DefaultSourceCompletenessFactory.class));
 
             final SourceCompletenessFactory factory = (SourceCompletenessFactory) arguments[0];
-            factory.create(Duration.ofSeconds(10), CompletenessDelivery.ACKNOWLEDGED);
+            factory.create("orders", Duration.ofSeconds(10));
         }
 
         // Now verify the gauges were registered when create() was called
-        verify(pluginMetrics).gauge(eq("acknowledgedFreshnessLag"), any(), any());
-        verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.REPORTING_PARTITIONS), any(), any());
+        verify(pluginMetrics).gaugeWithTags(eq("acknowledgedFreshnessLag"), any(), any(), any());
+        verify(pluginMetrics).gaugeWithTags(eq(DefaultSourceCompleteness.REPORTING_PARTITIONS), any(), any(), any());
     }
 
     @Test

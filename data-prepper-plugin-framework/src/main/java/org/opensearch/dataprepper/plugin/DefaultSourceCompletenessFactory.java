@@ -10,57 +10,38 @@
 package org.opensearch.dataprepper.plugin;
 
 import org.opensearch.dataprepper.metrics.PluginMetrics;
-import org.opensearch.dataprepper.model.source.CompletenessDelivery;
 import org.opensearch.dataprepper.model.source.SourceCompleteness;
 import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 
 import java.time.Duration;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Default implementation of {@link SourceCompletenessFactory} that creates
- * {@link DefaultSourceCompleteness} instances with staleness detection.
- * <p>
- * This factory is designed to be called once per source. It memoizes the created
- * {@link SourceCompleteness} to ensure the same instance is returned on subsequent
- * calls, avoiding duplicate gauge registrations.
+ * Default implementation of {@link SourceCompletenessFactory} that creates one
+ * {@link DefaultSourceCompleteness} per scope. Calls with the same scope return the same tracker,
+ * so its gauges are registered only once even when several workers of a source share the scope.
  */
 public class DefaultSourceCompletenessFactory implements SourceCompletenessFactory {
 
     private final PluginMetrics pluginMetrics;
-    private SourceCompleteness cached;
+    private final Map<String, SourceCompleteness> trackersByScope = new ConcurrentHashMap<>();
 
     public DefaultSourceCompletenessFactory(final PluginMetrics pluginMetrics) {
         this.pluginMetrics = Objects.requireNonNull(pluginMetrics);
     }
 
-    /**
-     * Creates a {@link SourceCompleteness} tracker for this source.
-     * <p>
-     * This method is memoized: the first call creates the tracker with the given
-     * poll interval and delivery, and subsequent calls return the same instance (ignoring
-     * the arguments). This ensures metrics are registered only once.
-     *
-     * @param expectedPollInterval the expected interval between poll loops; used for
-     *                             staleness detection. Must be positive (zero and negative
-     *                             values are rejected). Sources without a natural poll
-     *                             interval should use a conservative default (e.g., 5 minutes).
-     * @param delivery             the delivery guarantee behind the reported times
-     * @return a SourceCompleteness instance configured for this source
-     * @throws IllegalArgumentException if expectedPollInterval is zero or negative
-     */
     @Override
-    public synchronized SourceCompleteness create(final Duration expectedPollInterval, final CompletenessDelivery delivery) {
+    public SourceCompleteness create(final String scope, final Duration expectedPollInterval) {
+        Objects.requireNonNull(scope, "scope must not be null");
         Objects.requireNonNull(expectedPollInterval, "expectedPollInterval must not be null");
-        Objects.requireNonNull(delivery, "delivery must not be null");
         if (expectedPollInterval.isZero() || expectedPollInterval.isNegative()) {
             throw new IllegalArgumentException(
                     "expectedPollInterval must be positive, got: " + expectedPollInterval +
                     ". Sources without a natural poll interval should use a conservative default (e.g., Duration.ofMinutes(5)).");
         }
-        if (cached == null) {
-            cached = new DefaultSourceCompleteness(pluginMetrics, expectedPollInterval, delivery);
-        }
-        return cached;
+        return trackersByScope.computeIfAbsent(scope,
+                s -> new DefaultSourceCompleteness(pluginMetrics, s, expectedPollInterval));
     }
 }

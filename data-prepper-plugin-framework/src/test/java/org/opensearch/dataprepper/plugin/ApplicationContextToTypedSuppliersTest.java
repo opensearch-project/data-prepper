@@ -23,6 +23,7 @@ import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasKey;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class ApplicationContextToTypedSuppliersTest {
@@ -40,6 +41,9 @@ class ApplicationContextToTypedSuppliersTest {
 
     @Mock
     private ExperimentalConfigurationContainer experimentalConfigurationContainer;
+
+    @Mock
+    private ExperimentalConfiguration experimentalConfiguration;
 
     private ApplicationContextToTypedSuppliers createObjectUnderTest() {
         return new ApplicationContextToTypedSuppliers(
@@ -85,9 +89,19 @@ class ApplicationContextToTypedSuppliersTest {
         assertThat(argumentsSuppliers.get(CircuitBreaker.class), notNullValue());
         assertThat(argumentsSuppliers.get(CircuitBreaker.class).get(), equalTo(circuitBreaker));
 
-        assertThat(argumentsSuppliers, hasKey(ExperimentalConfigurationContainer.class));
-        assertThat(argumentsSuppliers.get(ExperimentalConfigurationContainer.class), notNullValue());
-        assertThat(argumentsSuppliers.get(ExperimentalConfigurationContainer.class).get(), equalTo(experimentalConfigurationContainer));
+        when(experimentalConfigurationContainer.getExperimental()).thenReturn(experimentalConfiguration);
+        assertThat(argumentsSuppliers, hasKey(ExperimentalConfiguration.class));
+        assertThat(argumentsSuppliers.get(ExperimentalConfiguration.class), notNullValue());
+        assertThat(argumentsSuppliers.get(ExperimentalConfiguration.class).get(), equalTo(experimentalConfiguration));
+    }
+
+    @Test
+    void getArgumentsSuppliers_supplies_null_ExperimentalConfiguration_without_a_container() {
+        experimentalConfigurationContainer = null;
+
+        final Map<Class<?>, Supplier<Object>> argumentsSuppliers = createObjectUnderTest().getArgumentsSuppliers();
+
+        assertThat(argumentsSuppliers.get(ExperimentalConfiguration.class).get(), nullValue());
     }
 
     @Test

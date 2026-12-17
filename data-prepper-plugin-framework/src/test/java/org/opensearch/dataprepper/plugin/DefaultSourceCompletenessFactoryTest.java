@@ -15,12 +15,12 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
-import org.opensearch.dataprepper.model.source.CompletenessDelivery;
 import org.opensearch.dataprepper.model.source.SourceCompleteness;
 
 import java.time.Duration;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.notNullValue;
@@ -46,7 +46,7 @@ class DefaultSourceCompletenessFactoryTest {
 
     @Test
     void create_returns_DefaultSourceCompleteness() {
-        final SourceCompleteness result = objectUnderTest.create(Duration.ofSeconds(10), CompletenessDelivery.ACKNOWLEDGED);
+        final SourceCompleteness result = objectUnderTest.create("orders", Duration.ofSeconds(10));
 
         assertThat(result, notNullValue());
         assertThat(result, instanceOf(DefaultSourceCompleteness.class));
@@ -54,31 +54,40 @@ class DefaultSourceCompletenessFactoryTest {
 
     @Test
     void create_memoizes_and_returns_same_instance() {
-        final SourceCompleteness first = objectUnderTest.create(Duration.ofSeconds(10), CompletenessDelivery.ACKNOWLEDGED);
-        final SourceCompleteness second = objectUnderTest.create(Duration.ofSeconds(20), CompletenessDelivery.BUFFERED); // different interval
+        final SourceCompleteness first = objectUnderTest.create("orders", Duration.ofSeconds(10));
+        final SourceCompleteness second = objectUnderTest.create("orders", Duration.ofSeconds(20)); // different interval
 
         assertThat(second, sameInstance(first));
     }
 
     @Test
+    void create_returns_a_separate_tracker_per_scope() {
+        final SourceCompleteness orders = objectUnderTest.create("orders", Duration.ofSeconds(10));
+        final SourceCompleteness payments = objectUnderTest.create("payments", Duration.ofMinutes(5));
+
+        assertThat(payments, not(sameInstance(orders)));
+        verify(pluginMetrics, times(2)).gaugeWithTags(eq("acknowledgedFreshnessLag"), any(), any(), any());
+    }
+
+    @Test
     void create_registers_gauges_only_once() {
-        objectUnderTest.create(Duration.ofSeconds(10), CompletenessDelivery.ACKNOWLEDGED);
-        objectUnderTest.create(Duration.ofSeconds(10), CompletenessDelivery.ACKNOWLEDGED);
-        objectUnderTest.create(Duration.ofSeconds(10), CompletenessDelivery.ACKNOWLEDGED);
+        objectUnderTest.create("orders", Duration.ofSeconds(10));
+        objectUnderTest.create("orders", Duration.ofSeconds(10));
+        objectUnderTest.create("orders", Duration.ofSeconds(10));
 
         // Gauges should only be registered once despite multiple create calls
-        verify(pluginMetrics, times(1)).gauge(eq("acknowledgedFreshnessLag"), any(), any());
-        verify(pluginMetrics, times(1)).gauge(eq(DefaultSourceCompleteness.REPORTING_PARTITIONS), any(), any());
+        verify(pluginMetrics, times(1)).gaugeWithTags(eq("acknowledgedFreshnessLag"), any(), any(), any());
+        verify(pluginMetrics, times(1)).gaugeWithTags(eq(DefaultSourceCompleteness.REPORTING_PARTITIONS), any(), any(), any());
     }
 
     @Test
     void create_with_null_poll_interval_throws() {
-        assertThrows(NullPointerException.class, () -> objectUnderTest.create(null, CompletenessDelivery.ACKNOWLEDGED));
+        assertThrows(NullPointerException.class, () -> objectUnderTest.create("orders", null));
     }
 
     @Test
-    void create_with_null_delivery_throws() {
-        assertThrows(NullPointerException.class, () -> objectUnderTest.create(Duration.ofSeconds(10), null));
+    void create_with_null_scope_throws() {
+        assertThrows(NullPointerException.class, () -> objectUnderTest.create(null, Duration.ofSeconds(10)));
     }
 
     @Test
@@ -89,14 +98,14 @@ class DefaultSourceCompletenessFactoryTest {
     @Test
     void create_with_zero_duration_throws_IllegalArgumentException() {
         final IllegalArgumentException exception = assertThrows(
-                IllegalArgumentException.class, () -> objectUnderTest.create(Duration.ZERO, CompletenessDelivery.ACKNOWLEDGED));
+                IllegalArgumentException.class, () -> objectUnderTest.create("orders", Duration.ZERO));
         assertThat(exception.getMessage(), containsString("must be positive"));
     }
 
     @Test
     void create_with_negative_duration_throws_IllegalArgumentException() {
         final IllegalArgumentException exception = assertThrows(
-                IllegalArgumentException.class, () -> objectUnderTest.create(Duration.ofSeconds(-1), CompletenessDelivery.ACKNOWLEDGED));
+                IllegalArgumentException.class, () -> objectUnderTest.create("orders", Duration.ofSeconds(-1)));
         assertThat(exception.getMessage(), containsString("must be positive"));
     }
 }

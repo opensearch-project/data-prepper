@@ -47,12 +47,11 @@ class SourceCompletenessFactorySupplier implements Supplier<Object> {
         if (additionalSuppliers == null) {
             return false;
         }
-        final Supplier<Object> configSupplier = additionalSuppliers.get(ExperimentalConfigurationContainer.class);
+        final Supplier<Object> configSupplier = additionalSuppliers.get(ExperimentalConfiguration.class);
         if (configSupplier == null) {
             return false;
         }
-        final ExperimentalConfigurationContainer container = (ExperimentalConfigurationContainer) configSupplier.get();
-        return container != null && container.getExperimental() != null
-                && container.getExperimental().isCompletenessMetricsEnabled();
+        final ExperimentalConfiguration experimental = (ExperimentalConfiguration) configSupplier.get();
+        return experimental != null && experimental.isCompletenessMetricsEnabled();
     }
 }

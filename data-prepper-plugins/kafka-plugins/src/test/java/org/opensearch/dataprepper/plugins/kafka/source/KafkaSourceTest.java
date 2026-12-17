@@ -29,8 +29,6 @@ import org.opensearch.dataprepper.model.configuration.PipelineDescription;
 import org.opensearch.dataprepper.model.event.Event;
 import org.opensearch.dataprepper.model.plugin.PluginConfigObservable;
 import org.opensearch.dataprepper.model.record.Record;
-import org.opensearch.dataprepper.model.source.CompletenessDelivery;
-import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 import org.opensearch.dataprepper.plugins.kafka.common.KafkaMdc;
 import org.opensearch.dataprepper.plugins.kafka.configuration.AuthConfig;
 import org.opensearch.dataprepper.plugins.kafka.configuration.AwsConfig;
@@ -49,9 +47,6 @@ import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.nullValue;
-import static org.hamcrest.Matchers.sameInstance;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doNothing;
@@ -260,37 +255,6 @@ class KafkaSourceTest {
         verify(sourceConfig, never()).setAuthConfig(any());
         verify(sourceConfig, never()).setAwsConfig(any());
         verify(sourceConfig, never()).setEncryptionConfig(any());
-    }
-
-    @Test
-    void withLongestPollInterval_uses_longest_interval_of_tracked_topics() {
-        final SourceCompletenessFactory factory = mock(SourceCompletenessFactory.class);
-        final TopicConsumerConfig shortTopic = mock(TopicConsumerConfig.class);
-        final TopicConsumerConfig longTopic = mock(TopicConsumerConfig.class);
-        final TopicConsumerConfig autoCommitTopic = mock(TopicConsumerConfig.class);
-        when(shortTopic.getMaxPollInterval()).thenReturn(Duration.ofSeconds(30));
-        when(longTopic.getMaxPollInterval()).thenReturn(Duration.ofMinutes(10));
-        when(autoCommitTopic.getAutoCommit()).thenReturn(true);
-        when(autoCommitTopic.getMaxPollInterval()).thenReturn(Duration.ofHours(1));
-
-        KafkaSource.withLongestPollInterval(factory, List.of(shortTopic, longTopic, autoCommitTopic))
-                .create(Duration.ofSeconds(30), CompletenessDelivery.ACKNOWLEDGED);
-
-        verify(factory).create(Duration.ofMinutes(10), CompletenessDelivery.ACKNOWLEDGED);
-    }
-
-    @Test
-    void withLongestPollInterval_returns_null_for_null_factory() {
-        assertThat(KafkaSource.withLongestPollInterval(null, List.of(topic1)), nullValue());
-    }
-
-    @Test
-    void withLongestPollInterval_returns_factory_unchanged_when_no_topic_is_tracked() {
-        final SourceCompletenessFactory factory = mock(SourceCompletenessFactory.class);
-        final TopicConsumerConfig autoCommitTopic = mock(TopicConsumerConfig.class);
-        when(autoCommitTopic.getAutoCommit()).thenReturn(true);
-
-        assertThat(KafkaSource.withLongestPollInterval(factory, List.of(autoCommitTopic)), sameInstance(factory));
     }
 
     @Nested

@@ -59,7 +59,7 @@ public class ExperimentalConfiguration {
      * exposing freshness lag metrics with staleness detection.
      *
      * @return true if completeness metrics are enabled, false otherwise
-     * @since 2.17
+     * @since 2.18
      */
     public boolean isCompletenessMetricsEnabled() {
         return enableAll || completenessMetrics;

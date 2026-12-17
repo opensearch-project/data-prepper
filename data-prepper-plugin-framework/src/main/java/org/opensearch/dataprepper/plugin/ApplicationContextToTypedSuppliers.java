@@ -46,7 +46,8 @@ class ApplicationContextToTypedSuppliers {
         suppliers.put(EventKeyFactory.class, () -> eventKeyFactory);
         suppliers.put(AcknowledgementSetManager.class, () -> acknowledgementSetManager);
         suppliers.put(CircuitBreaker.class, () -> circuitBreaker);
-        suppliers.put(ExperimentalConfigurationContainer.class, () -> experimentalConfigurationContainer);
+        suppliers.put(ExperimentalConfiguration.class,
+                () -> experimentalConfigurationContainer == null ? null : experimentalConfigurationContainer.getExperimental());
 
         typedSuppliers = Map.copyOf(suppliers);
     }

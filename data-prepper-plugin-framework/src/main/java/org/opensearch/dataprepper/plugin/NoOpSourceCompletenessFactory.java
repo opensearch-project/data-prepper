@@ -9,7 +9,6 @@
 
 package org.opensearch.dataprepper.plugin;
 
-import org.opensearch.dataprepper.model.source.CompletenessDelivery;
 import org.opensearch.dataprepper.model.source.SourceCompleteness;
 import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 
@@ -31,7 +30,7 @@ public final class NoOpSourceCompletenessFactory implements SourceCompletenessFa
     }
 
     @Override
-    public SourceCompleteness create(final Duration expectedPollInterval, final CompletenessDelivery delivery) {
+    public SourceCompleteness create(final String scope, final Duration expectedPollInterval) {
         return NoOpSourceCompleteness.getInstance();
     }
 }

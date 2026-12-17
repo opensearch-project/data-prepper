@@ -33,16 +33,14 @@ class SourceCompletenessFactorySupplierTest {
     @Mock
     private PluginSetting pluginSetting;
 
-    private static Map<Class<?>, Supplier<Object>> suppliersWith(final ExperimentalConfigurationContainer container) {
-        return Map.of(ExperimentalConfigurationContainer.class, () -> container);
+    private static Map<Class<?>, Supplier<Object>> suppliersWith(final ExperimentalConfiguration experimental) {
+        return Map.of(ExperimentalConfiguration.class, () -> experimental);
     }
 
-    private static ExperimentalConfigurationContainer containerWithCompleteness(final boolean enabled) {
+    private static ExperimentalConfiguration experimentalWithCompleteness(final boolean enabled) {
         final ExperimentalConfiguration experimental = mock(ExperimentalConfiguration.class);
         when(experimental.isCompletenessMetricsEnabled()).thenReturn(enabled);
-        final ExperimentalConfigurationContainer container = mock(ExperimentalConfigurationContainer.class);
-        when(container.getExperimental()).thenReturn(experimental);
-        return container;
+        return experimental;
     }
 
     @Test
@@ -58,28 +56,21 @@ class SourceCompletenessFactorySupplierTest {
     }
 
     @Test
-    void get_returns_NoOp_when_container_is_null() {
+    void get_returns_NoOp_when_experimental_configuration_is_null() {
         assertThat(new SourceCompletenessFactorySupplier(pluginSetting, suppliersWith(null)).get(),
                 sameInstance(NoOpSourceCompletenessFactory.getInstance()));
     }
 
     @Test
-    void get_returns_NoOp_when_experimental_section_is_missing() {
-        final ExperimentalConfigurationContainer container = mock(ExperimentalConfigurationContainer.class);
-        assertThat(new SourceCompletenessFactorySupplier(pluginSetting, suppliersWith(container)).get(),
-                sameInstance(NoOpSourceCompletenessFactory.getInstance()));
-    }
-
-    @Test
     void get_returns_NoOp_when_completeness_metrics_are_disabled() {
-        assertThat(new SourceCompletenessFactorySupplier(pluginSetting, suppliersWith(containerWithCompleteness(false))).get(),
+        assertThat(new SourceCompletenessFactorySupplier(pluginSetting, suppliersWith(experimentalWithCompleteness(false))).get(),
                 sameInstance(NoOpSourceCompletenessFactory.getInstance()));
     }
 
     @Test
     void get_returns_the_same_DefaultSourceCompletenessFactory_when_enabled() {
         final SourceCompletenessFactorySupplier objectUnderTest =
-                new SourceCompletenessFactorySupplier(pluginSetting, suppliersWith(containerWithCompleteness(true)));
+                new SourceCompletenessFactorySupplier(pluginSetting, suppliersWith(experimentalWithCompleteness(true)));
 
         try (final MockedStatic<PluginMetrics> pluginMetricsStatic = mockStatic(PluginMetrics.class)) {
             pluginMetricsStatic.when(() -> PluginMetrics.fromPluginSetting(pluginSetting)).thenReturn(mock(PluginMetrics.class));

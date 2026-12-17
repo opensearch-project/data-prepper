@@ -9,26 +9,27 @@
 
 package org.opensearch.dataprepper.plugin;
 
+import io.micrometer.core.instrument.Tag;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
-import org.opensearch.dataprepper.model.source.CompletenessDelivery;
 import org.opensearch.dataprepper.model.source.SourceCompleteness;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Default {@link SourceCompleteness} that aggregates per-partition completeness into metrics
- * published through the source's {@link PluginMetrics}. The first two names are prefixed with the
- * source's {@link CompletenessDelivery} ({@code acknowledged} or {@code buffered}):
+ * Default {@link SourceCompleteness} that aggregates per-partition completeness for one scope of a
+ * source into gauges published through the source's {@link PluginMetrics}. Every gauge carries a
+ * {@value #SCOPE_TAG} tag so scopes of the same source (for example Kafka topics) do not collide:
  * <ul>
- *   <li>{@code <delivery>CompleteUpTo}: the oldest partition's complete-up-to time as epoch
+ *   <li>{@value #ACKNOWLEDGED_COMPLETE_UP_TO}: the oldest partition's complete-up-to time as epoch
  *       milliseconds. Use min() to aggregate across nodes.</li>
- *   <li>{@code <delivery>FreshnessLag}: seconds between now and the oldest partition's
+ *   <li>{@value #ACKNOWLEDGED_FRESHNESS_LAG}: seconds between now and the oldest partition's
  *       complete-up-to time.</li>
  *   <li>{@value #REPORTING_PARTITIONS}: the number of partitions currently reporting.</li>
  *   <li>{@value #STALE_PARTITIONS}: the number of partitions with no update within the staleness
@@ -47,8 +48,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * <b>Note:</b> This class is experimental and may change in future releases.
  */
 public class DefaultSourceCompleteness implements SourceCompleteness {
-    static final String COMPLETE_UP_TO_SUFFIX = "CompleteUpTo";
-    static final String FRESHNESS_LAG_SUFFIX = "FreshnessLag";
+    static final String ACKNOWLEDGED_COMPLETE_UP_TO = "acknowledgedCompleteUpTo";
+    static final String ACKNOWLEDGED_FRESHNESS_LAG = "acknowledgedFreshnessLag";
+    static final String SCOPE_TAG = "scope";
     static final String REPORTING_PARTITIONS = "completenessReportingPartitions";
     static final String STALE_PARTITIONS = "completenessStalePartitions";
     static final double DEFAULT_STALENESS_MULTIPLIER = 2.0;
@@ -71,23 +73,23 @@ public class DefaultSourceCompleteness implements SourceCompleteness {
     private final Duration expectedPollInterval;
     private final double stalenessMultiplier;
 
-    public DefaultSourceCompleteness(final PluginMetrics pluginMetrics, final Duration expectedPollInterval,
-                                     final CompletenessDelivery delivery) {
-        this(pluginMetrics, expectedPollInterval, delivery, Clock.systemUTC(), DEFAULT_STALENESS_MULTIPLIER);
+    public DefaultSourceCompleteness(final PluginMetrics pluginMetrics, final String scope,
+                                     final Duration expectedPollInterval) {
+        this(pluginMetrics, scope, expectedPollInterval, Clock.systemUTC(), DEFAULT_STALENESS_MULTIPLIER);
     }
 
-    DefaultSourceCompleteness(final PluginMetrics pluginMetrics, final Duration expectedPollInterval,
-                              final CompletenessDelivery delivery, final Clock clock,
+    DefaultSourceCompleteness(final PluginMetrics pluginMetrics, final String scope,
+                              final Duration expectedPollInterval, final Clock clock,
                               final double stalenessMultiplier) {
         this.clock = Objects.requireNonNull(clock);
         this.expectedPollInterval = Objects.requireNonNull(expectedPollInterval);
         this.stalenessMultiplier = stalenessMultiplier;
         Objects.requireNonNull(pluginMetrics);
-        final String prefix = Objects.requireNonNull(delivery).getMetricPrefix();
-        pluginMetrics.gauge(prefix + FRESHNESS_LAG_SUFFIX, this, DefaultSourceCompleteness::freshnessLagSeconds);
-        pluginMetrics.gauge(prefix + COMPLETE_UP_TO_SUFFIX, this, DefaultSourceCompleteness::completeUpToEpochMillis);
-        pluginMetrics.gauge(REPORTING_PARTITIONS, this, c -> c.partitions.size());
-        pluginMetrics.gauge(STALE_PARTITIONS, this, DefaultSourceCompleteness::stalePartitionCount);
+        final List<Tag> tags = List.of(Tag.of(SCOPE_TAG, Objects.requireNonNull(scope)));
+        pluginMetrics.gaugeWithTags(ACKNOWLEDGED_FRESHNESS_LAG, tags, this, DefaultSourceCompleteness::freshnessLagSeconds);
+        pluginMetrics.gaugeWithTags(ACKNOWLEDGED_COMPLETE_UP_TO, tags, this, DefaultSourceCompleteness::completeUpToEpochMillis);
+        pluginMetrics.gaugeWithTags(REPORTING_PARTITIONS, tags, this, c -> c.partitions.size());
+        pluginMetrics.gaugeWithTags(STALE_PARTITIONS, tags, this, DefaultSourceCompleteness::stalePartitionCount);
     }
 
     @Override

@@ -13,15 +13,14 @@ import java.time.Instant;
 
 /**
  * Lets a {@link Source} report how far it has fully delivered each partition it reads.
- * Sources obtain an instance through {@link SourceCompletenessFactory#create(java.time.Duration, CompletenessDelivery)},
- * providing their expected poll interval and delivery guarantee.
+ * Sources obtain an instance through {@link SourceCompletenessFactory#create(String, java.time.Duration)},
+ * one per scope (for example one per Kafka topic).
  * <p>
  * A source calls {@link #update(Object, Instant)} when it knows that every record from a partition
- * whose ordering time is at or before the given instant has been delivered. The delivery guarantee
- * is chosen when the tracker is created (see {@link CompletenessDelivery}): acknowledged when
- * end-to-end acknowledgements are enabled, buffered otherwise. The framework aggregates the
- * per-partition values into {@code <delivery>CompleteUpTo} and {@code <delivery>FreshnessLag}
- * gauges for the source.
+ * whose ordering time is at or before the given instant has been acknowledged through end-to-end
+ * acknowledgements. Acknowledged includes events that were dropped, filtered, not routed to any
+ * sink, or forwarded to peers: the guarantee is that they will not be read from the source again,
+ * not that they reached a sink. Sources report completeness only when acknowledgements are enabled.
  * <p>
  * <b>Lag and staleness:</b> Lag is always measured from the reported time, so a partition that is
  * an hour behind shows an hour of lag even while it updates regularly. Separately, the framework
@@ -29,18 +28,16 @@ import java.time.Instant;
  * {@code 2 * expectedPollInterval} is counted as stale.
  * <p>
  * <b>Caught-up partitions:</b> When a partition has nothing left to read and everything read has
- * been delivered, the source calls {@code update(partition, Instant.now())} on every poll loop.
+ * been acknowledged, the source calls {@code update(partition, Instant.now())} on every poll loop.
  * Each source defines its own caught-up rule. Because the call repeats every loop, a hung consumer
  * stops updating and its lag grows on its own.
  * <p>
  * Sources that never call this interface are simply not included in completeness metrics. All
- * methods are cheap and thread-safe. Sources receive a {@link SourceCompletenessFactory} through
- * constructor injection (same as {@code PluginMetrics}), and call
- * {@code factory.create(expectedPollInterval, delivery)} to get their tracker.
+ * methods are cheap and thread-safe.
  * <p>
  * <b>Note:</b> This interface is experimental and may change in future releases.
  *
- * @since 2.17
+ * @since 2.18
  */
 public interface SourceCompleteness {
     /**

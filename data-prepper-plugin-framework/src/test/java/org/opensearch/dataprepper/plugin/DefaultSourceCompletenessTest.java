@@ -15,12 +15,13 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import io.micrometer.core.instrument.Tag;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
-import org.opensearch.dataprepper.model.source.CompletenessDelivery;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.ToDoubleFunction;
 
@@ -38,6 +39,8 @@ class DefaultSourceCompletenessTest {
     private static final Instant NOW = Instant.parse("2024-01-15T12:00:00Z");
     private static final Duration POLL_INTERVAL = Duration.ofSeconds(10);
     private static final double STALENESS_MULTIPLIER = 2.0;
+    private static final String SCOPE = "orders";
+    private static final List<Tag> SCOPE_TAGS = List.of(Tag.of("scope", SCOPE));
 
     @Mock
     private PluginMetrics pluginMetrics;
@@ -51,25 +54,21 @@ class DefaultSourceCompletenessTest {
     void setUp() {
         lenient().when(clock.instant()).thenReturn(NOW);
         lenient().when(clock.millis()).thenReturn(NOW.toEpochMilli());
-        objectUnderTest = new DefaultSourceCompleteness(pluginMetrics, POLL_INTERVAL, CompletenessDelivery.ACKNOWLEDGED,
-                clock, STALENESS_MULTIPLIER);
+        objectUnderTest = new DefaultSourceCompleteness(pluginMetrics, SCOPE, POLL_INTERVAL, clock, STALENESS_MULTIPLIER);
     }
 
     @Test
-    void constructor_registers_all_four_gauges_on_the_plugin_metrics() {
-        verify(pluginMetrics).gauge(eq("acknowledgedFreshnessLag"), eq(objectUnderTest), any());
-        verify(pluginMetrics).gauge(eq("acknowledgedCompleteUpTo"), eq(objectUnderTest), any());
-        verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.REPORTING_PARTITIONS), eq(objectUnderTest), any());
-        verify(pluginMetrics).gauge(eq(DefaultSourceCompleteness.STALE_PARTITIONS), eq(objectUnderTest), any());
+    void constructor_registers_all_four_gauges_tagged_with_the_scope() {
+        verify(pluginMetrics).gaugeWithTags(eq("acknowledgedFreshnessLag"), eq(SCOPE_TAGS), eq(objectUnderTest), any());
+        verify(pluginMetrics).gaugeWithTags(eq("acknowledgedCompleteUpTo"), eq(SCOPE_TAGS), eq(objectUnderTest), any());
+        verify(pluginMetrics).gaugeWithTags(eq(DefaultSourceCompleteness.REPORTING_PARTITIONS), eq(SCOPE_TAGS), eq(objectUnderTest), any());
+        verify(pluginMetrics).gaugeWithTags(eq(DefaultSourceCompleteness.STALE_PARTITIONS), eq(SCOPE_TAGS), eq(objectUnderTest), any());
     }
 
     @Test
-    void buffered_delivery_registers_buffered_metric_names() {
-        final DefaultSourceCompleteness buffered = new DefaultSourceCompleteness(
-                pluginMetrics, POLL_INTERVAL, CompletenessDelivery.BUFFERED, clock, STALENESS_MULTIPLIER);
-
-        verify(pluginMetrics).gauge(eq("bufferedFreshnessLag"), eq(buffered), any());
-        verify(pluginMetrics).gauge(eq("bufferedCompleteUpTo"), eq(buffered), any());
+    void null_scope_is_rejected() {
+        assertThrows(NullPointerException.class,
+                () -> new DefaultSourceCompleteness(pluginMetrics, null, POLL_INTERVAL, clock, STALENESS_MULTIPLIER));
     }
 
     @Test
@@ -262,7 +261,7 @@ class DefaultSourceCompletenessTest {
     private double gaugeValue(final String name) {
         final ArgumentCaptor<ToDoubleFunction<DefaultSourceCompleteness>> captor =
                 ArgumentCaptor.forClass(ToDoubleFunction.class);
-        verify(pluginMetrics).gauge(eq(name), eq(objectUnderTest), captor.capture());
+        verify(pluginMetrics).gaugeWithTags(eq(name), eq(SCOPE_TAGS), eq(objectUnderTest), captor.capture());
         return captor.getValue().applyAsDouble(objectUnderTest);
     }
 
