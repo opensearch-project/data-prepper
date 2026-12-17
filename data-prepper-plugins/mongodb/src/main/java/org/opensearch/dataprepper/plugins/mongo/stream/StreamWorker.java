@@ -359,7 +359,10 @@ public class StreamWorker {
                 lock.lock();
                 LOG.debug("Writing to buffer due to buffer write delay");
                 try {
-                    writeToBuffer();
+                    // The stream thread may have flushed these records while this thread waited for the lock
+                    if (!records.isEmpty()) {
+                        writeToBuffer();
+                    }
                 } catch(Exception e){
                     // this will only happen if writing to buffer gets interrupted from shutdown,
                     // otherwise it's infinite backoff and retry
