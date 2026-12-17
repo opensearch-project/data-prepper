@@ -19,6 +19,11 @@ sourceSets {
 
 test {
     useJUnitPlatform()
+
+    doFirst {
+        def proc = ['python3', "${projectDir}/scripts/bedrock_session_check.py"].execute()
+        proc.waitForProcessOutput(System.out, System.err)
+    }
 }
 
 configurations {
