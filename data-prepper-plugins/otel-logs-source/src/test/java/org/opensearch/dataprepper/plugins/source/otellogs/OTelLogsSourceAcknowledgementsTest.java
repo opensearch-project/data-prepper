@@ -117,7 +117,7 @@ class OTelLogsSourceAcknowledgementsTest {
                 .requestTimeoutInMillis(requestTimeoutMillis)
                 .build();
         return new OTelLogsSource(config, PluginMetrics.fromNames("otel_logs", "pipeline"), pluginFactory, pipelineDescription,
-                acknowledgementSetManager);
+                acknowledgementSetManager, null);
     }
 
     private void startObjectUnderTest(final int requestTimeoutMillis) {

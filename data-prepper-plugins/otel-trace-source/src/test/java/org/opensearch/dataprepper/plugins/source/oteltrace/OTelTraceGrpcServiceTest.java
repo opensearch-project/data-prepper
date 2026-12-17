@@ -40,6 +40,7 @@ import org.opensearch.dataprepper.armeria.acknowledgements.PendingRequestAcknowl
 import org.opensearch.dataprepper.armeria.acknowledgements.RequestAcknowledgementHandler;
 import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
+import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
 import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.buffer.SizeOverflowException;
@@ -55,7 +56,6 @@ import io.micrometer.core.instrument.util.IOUtils;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.Collection;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.Collections;
 import java.util.List;
@@ -63,6 +63,7 @@ import java.util.stream.Stream;
 import java.util.concurrent.TimeoutException;
 
 import static org.hamcrest.CoreMatchers.equalTo;
+import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -138,6 +139,8 @@ public class OTelTraceGrpcServiceTest {
     Timer requestProcessDuration;
     @Mock
     private ServiceRequestContext serviceRequestContext;
+    @Mock
+    private CircuitBreaker circuitBreaker;
 
     @Captor
     ArgumentCaptor<byte[]> bytesCaptor;
@@ -229,7 +232,7 @@ public class OTelTraceGrpcServiceTest {
     public void export_Success_with_ByteBuffer_and_split_disabled_writes_whole_request(OTelProtoCodec.OTelProtoDecoder decoder) throws Exception {
         when(buffer.isByteBuffer()).thenReturn(true);
         objectUnderTest = new OTelTraceGrpcService(
-                bufferWriteTimeoutInMillis, decoder, buffer, mockPluginMetrics, null, false);
+                bufferWriteTimeoutInMillis, decoder, buffer, () -> false, mockPluginMetrics, null, false);
 
         try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
             mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
@@ -393,7 +396,7 @@ public class OTelTraceGrpcServiceTest {
         when(requestAcknowledgementHandler.create(eq(serviceRequestContext), any())).thenReturn(pendingAcknowledgement);
         when(pendingAcknowledgement.complete()).thenReturn(acknowledged);
         objectUnderTest = new OTelTraceGrpcService(bufferWriteTimeoutInMillis, new OTelProtoOpensearchCodec.OTelProtoDecoder(), buffer,
-                mockPluginMetrics, null, Optional.of(requestAcknowledgementHandler));
+                () -> false, mockPluginMetrics, null, requestAcknowledgementHandler);
 
         try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
             mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
@@ -417,7 +420,7 @@ public class OTelTraceGrpcServiceTest {
         when(requestAcknowledgementHandler.create(eq(serviceRequestContext), any())).thenReturn(pendingAcknowledgement);
         doThrow(new TimeoutException()).when(buffer).writeAll(any(Collection.class), anyInt());
         objectUnderTest = new OTelTraceGrpcService(bufferWriteTimeoutInMillis, new OTelProtoOpensearchCodec.OTelProtoDecoder(), buffer,
-                mockPluginMetrics, null, Optional.of(requestAcknowledgementHandler));
+                () -> false, mockPluginMetrics, null, requestAcknowledgementHandler);
 
         try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
             mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
@@ -429,10 +432,53 @@ public class OTelTraceGrpcServiceTest {
         verify(requestAcknowledgementHandler, never()).respondWhenAcknowledged(any(), any(), any(), any(), any());
     }
 
-    private OTelTraceGrpcService generateOTelTraceGrpcService(final OTelProtoCodec.OTelProtoDecoder decoder) {
-        return new OTelTraceGrpcService(
-                bufferWriteTimeoutInMillis, decoder, buffer, mockPluginMetrics, null);
+    @ParameterizedTest
+    @MethodSource("getDecoderArguments")
+    public void export_circuitBreakerOpen_rejectsRequestBeforeBufferWrite(final OTelProtoCodec.OTelProtoDecoder decoder) {
+        when(circuitBreaker.isOpen()).thenReturn(true);
+        objectUnderTest = generateOTelTraceGrpcService(decoder, circuitBreaker);
+        final BufferWriteException thrown;
+
+        try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
+            mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
+            thrown = assertThrows(BufferWriteException.class, () -> objectUnderTest.export(SUCCESS_REQUEST, responseObserver));
+        }
+
+        verify(circuitBreaker, times(1)).isOpen();
+        assertThat(thrown.getMessage(), equalTo("Circuit breaker is open."));
+        assertThat(thrown.getCause(), instanceOf(TimeoutException.class));
+        verifyNoInteractions(buffer);
+        verifyNoInteractions(responseObserver);
+        verifyNoInteractions(successRequestsCounter);
     }
+
+    @ParameterizedTest
+    @MethodSource("getDecoderArguments")
+    public void export_circuitBreakerClosed_proceedsNormally(final OTelProtoCodec.OTelProtoDecoder decoder) throws Exception {
+        when(circuitBreaker.isOpen()).thenReturn(false);
+        objectUnderTest = generateOTelTraceGrpcService(decoder, circuitBreaker);
+
+        try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
+            mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
+            objectUnderTest.export(SUCCESS_REQUEST, responseObserver);
+        }
+
+        verify(circuitBreaker, times(1)).isOpen();
+        verify(buffer, times(1)).writeAll(any(Collection.class), anyInt());
+        verify(responseObserver, times(1)).onCompleted();
+        verify(successRequestsCounter, times(1)).increment();
+    }
+
+    private OTelTraceGrpcService generateOTelTraceGrpcService(final OTelProtoCodec.OTelProtoDecoder decoder,
+                                                              final CircuitBreaker circuitBreaker) {
+        return new OTelTraceGrpcService(
+                bufferWriteTimeoutInMillis, decoder, buffer, circuitBreaker, mockPluginMetrics, null);
+    }
+
+    private OTelTraceGrpcService generateOTelTraceGrpcService(final OTelProtoCodec.OTelProtoDecoder decoder) {
+        return generateOTelTraceGrpcService(decoder, () -> false);
+    }
+
 
     private ExportTraceServiceRequest createFullTraceRequest() {
 

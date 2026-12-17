@@ -21,7 +21,6 @@ import static org.mockito.Mockito.lenient;
 
 import java.util.Collection;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -153,7 +152,7 @@ class ArmeriaHttpServiceTest {
         try (MockedStatic<ServiceRequestContext> mocked = mockStatic(ServiceRequestContext.class)) {
             mocked.when(ServiceRequestContext::current).thenReturn(staticServiceRequestContext);
             armeriaHttpService = new ArmeriaHttpService(buffer, new OTelProtoOpensearchCodec.OTelProtoDecoder(), pluginMetrics, 5000,
-                    Optional.of(requestAcknowledgementHandler));
+                    requestAcknowledgementHandler);
 
             response = armeriaHttpService.exportTrace(createExportTraceRequest());
         }
@@ -177,7 +176,7 @@ class ArmeriaHttpServiceTest {
         try (MockedStatic<ServiceRequestContext> mocked = mockStatic(ServiceRequestContext.class)) {
             mocked.when(ServiceRequestContext::current).thenReturn(staticServiceRequestContext);
             armeriaHttpService = new ArmeriaHttpService(buffer, new OTelProtoOpensearchCodec.OTelProtoDecoder(), pluginMetrics, 5000,
-                    Optional.of(requestAcknowledgementHandler));
+                    requestAcknowledgementHandler);
 
             assertThrows(BufferWriteException.class, () -> armeriaHttpService.exportTrace(createExportTraceRequest()));
         }
@@ -198,7 +197,7 @@ class ArmeriaHttpServiceTest {
         try (MockedStatic<ServiceRequestContext> mocked = mockStatic(ServiceRequestContext.class)) {
             mocked.when(ServiceRequestContext::current).thenReturn(staticServiceRequestContext);
             armeriaHttpService = new ArmeriaHttpService(buffer, new OTelProtoOpensearchCodec.OTelProtoDecoder(), pluginMetrics, 5000,
-                    Optional.of(requestAcknowledgementHandler));
+                    requestAcknowledgementHandler);
 
             response = armeriaHttpService.exportTrace(createExportTraceRequest());
         }

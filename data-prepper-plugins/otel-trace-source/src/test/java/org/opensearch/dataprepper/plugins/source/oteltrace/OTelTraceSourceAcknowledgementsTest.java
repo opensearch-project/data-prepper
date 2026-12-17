@@ -127,7 +127,7 @@ class OTelTraceSourceAcknowledgementsTest {
             return mock(AcknowledgementSet.class);
         });
         objectUnderTest = new OTelTraceSource(createConfig(true, requestTimeoutMillis), pluginMetrics, pluginFactory, pipelineDescription,
-                acknowledgementSetManager);
+                acknowledgementSetManager, null);
         objectUnderTest.start(buffer);
     }
 
@@ -136,7 +136,7 @@ class OTelTraceSourceAcknowledgementsTest {
     void acknowledgement_flags_follow_the_configuration(final boolean acknowledgments) {
         when(pipelineDescription.getPipelineName()).thenReturn(UUID.randomUUID().toString());
         final OTelTraceSource source = new OTelTraceSource(createConfig(acknowledgments, REQUEST_TIMEOUT_MILLIS), pluginMetrics, pluginFactory,
-                pipelineDescription, acknowledgementSetManager);
+                pipelineDescription, acknowledgementSetManager, null);
 
         assertThat(source.areAcknowledgementsEnabled(), equalTo(acknowledgments));
         assertThat(source.requiresStrictAcknowledgementValidation(), equalTo(acknowledgments));

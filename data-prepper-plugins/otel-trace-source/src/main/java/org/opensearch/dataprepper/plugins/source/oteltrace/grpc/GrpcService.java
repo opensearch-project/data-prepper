@@ -3,6 +3,7 @@ package org.opensearch.dataprepper.plugins.source.oteltrace.grpc;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 
@@ -10,6 +11,7 @@ import org.opensearch.dataprepper.GrpcRequestExceptionHandler;
 import org.opensearch.dataprepper.armeria.acknowledgements.RequestAcknowledgementHandler;
 import org.opensearch.dataprepper.armeria.authentication.GrpcAuthenticationProvider;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
+import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
 import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.configuration.PluginModel;
 import org.opensearch.dataprepper.model.configuration.PluginSetting;
@@ -50,8 +52,15 @@ public class GrpcService {
     private final GrpcAuthenticationProvider authenticationProvider;
     private final PluginMetrics pluginMetrics;
     private final String pipelineName;
+    private final CircuitBreaker circuitBreaker;
 
-    public GrpcService(PluginFactory pluginFactory,final OTelProtoCodec.OTelProtoDecoder otelProtoDecoder, final OTelTraceSourceConfig oTelTraceSourceConfig, final PluginMetrics pluginMetrics, final String pipelineName) {
+    public GrpcService(final PluginFactory pluginFactory,
+                       final OTelProtoCodec.OTelProtoDecoder otelProtoDecoder,
+                       final OTelTraceSourceConfig oTelTraceSourceConfig,
+                       final PluginMetrics pluginMetrics,
+                       final String pipelineName,
+                       final CircuitBreaker circuitBreaker) {
+        this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
         this.oTelTraceSourceConfig = oTelTraceSourceConfig;
         this.otelProtoDecoder = otelProtoDecoder;
         this.pluginMetrics = pluginMetrics;
@@ -60,17 +69,18 @@ public class GrpcService {
     }
 
     public com.linecorp.armeria.server.grpc.GrpcService create(Buffer<Record<Object>> buffer, ServerBuilder serverBuilder) {
-        return create(buffer, serverBuilder, Optional.empty());
+        return create(buffer, serverBuilder, null);
     }
 
     public com.linecorp.armeria.server.grpc.GrpcService create(final Buffer<Record<Object>> buffer,
                                                                final ServerBuilder serverBuilder,
-                                                               final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler) {
+                                                               final RequestAcknowledgementHandler requestAcknowledgementHandler) {
 
         final OTelTraceGrpcService oTelTraceGrpcService = new OTelTraceGrpcService(
                 (int)(oTelTraceSourceConfig.getRequestTimeoutInMillis() * 0.8),
                 otelProtoDecoder,
                 buffer,
+                circuitBreaker,
                 pluginMetrics,
                 null,
                 requestAcknowledgementHandler

@@ -5,8 +5,6 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
@@ -52,7 +50,7 @@ public class ArmeriaHttpService {
     private static final CompletableFuture<Void> COMPLETED = CompletableFuture.completedFuture(null);
 
     private final int bufferWriteTimeoutInMillis;
-    private final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler;
+    private final RequestAcknowledgementHandler requestAcknowledgementHandler;
 
     private final Counter requestsReceivedCounter;
     private final Counter successRequestsCounter;
@@ -60,15 +58,15 @@ public class ArmeriaHttpService {
     private final Timer requestProcessDuration;
 
     public ArmeriaHttpService(Buffer<Record<Object>> buffer, final OTelProtoCodec.OTelProtoDecoder otelProtoDecoder, final PluginMetrics pluginMetrics, final int bufferWriteTimeoutInMillis) {
-        this(buffer, otelProtoDecoder, pluginMetrics, bufferWriteTimeoutInMillis, Optional.empty());
+        this(buffer, otelProtoDecoder, pluginMetrics, bufferWriteTimeoutInMillis, null);
     }
 
     public ArmeriaHttpService(final Buffer<Record<Object>> buffer,
                               final OTelProtoCodec.OTelProtoDecoder otelProtoDecoder,
                               final PluginMetrics pluginMetrics,
                               final int bufferWriteTimeoutInMillis,
-                              final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler) {
-        this.requestAcknowledgementHandler = Objects.requireNonNull(requestAcknowledgementHandler);
+                              final RequestAcknowledgementHandler requestAcknowledgementHandler) {
+        this.requestAcknowledgementHandler = requestAcknowledgementHandler;
         this.buffer = buffer;
         this.oTelProtoDecoder = otelProtoDecoder;
         this.bufferWriteTimeoutInMillis = bufferWriteTimeoutInMillis;
@@ -105,9 +103,9 @@ public class ArmeriaHttpService {
         final List<Record<Object>> records = byteBuffer
                 ? Collections.emptyList()
                 : spans.stream().map(span -> new Record<Object>(span)).collect(Collectors.toList());
-        final Optional<PendingRequestAcknowledgement> pendingAcknowledgement = byteBuffer
-                ? Optional.empty()
-                : requestAcknowledgementHandler.map(handler -> handler.create(ServiceRequestContext.current(), records));
+        final PendingRequestAcknowledgement pendingAcknowledgement = byteBuffer || requestAcknowledgementHandler == null
+                ? null
+                : requestAcknowledgementHandler.create(ServiceRequestContext.current(), records);
         final CompletableFuture<Void> acknowledged;
         try {
             if (byteBuffer) {
@@ -118,9 +116,11 @@ public class ArmeriaHttpService {
             } else {
                 buffer.writeAll(records, bufferWriteTimeoutInMillis);
             }
-            acknowledged = pendingAcknowledgement.map(PendingRequestAcknowledgement::complete).orElse(null);
+            acknowledged = pendingAcknowledgement == null ? null : pendingAcknowledgement.complete();
         } catch (final Exception e) {
-            pendingAcknowledgement.ifPresent(PendingRequestAcknowledgement::abandon);
+            if (pendingAcknowledgement != null) {
+                pendingAcknowledgement.abandon();
+            }
             if (ServiceRequestContext.current().isTimedOut()) {
                 LOG.warn("Exception writing to buffer but request already timed out.", e);
                 return COMPLETED;

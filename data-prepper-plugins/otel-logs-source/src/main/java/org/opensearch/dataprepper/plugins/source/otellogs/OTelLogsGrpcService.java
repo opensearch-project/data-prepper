@@ -21,6 +21,7 @@ import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.exceptions.RequestCancelledException;
 import org.opensearch.dataprepper.logging.DataPrepperMarkers;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
+import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
 import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.log.OpenTelemetryLog;
@@ -34,9 +35,9 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 public class OTelLogsGrpcService extends LogsServiceGrpc.LogsServiceImplBase {
@@ -49,11 +50,11 @@ public class OTelLogsGrpcService extends LogsServiceGrpc.LogsServiceImplBase {
     public static final String REQUEST_PARSING_DURATION = "requestParsingDuration";
 
     private final int bufferWriteTimeoutInMillis;
-    private final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler;
+    private final RequestAcknowledgementHandler requestAcknowledgementHandler;
 
     private final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder;
-
     private final Buffer<Record<Object>> buffer;
+    private final CircuitBreaker circuitBreaker;
 
     private final Counter requestsReceivedCounter;
 
@@ -65,20 +66,23 @@ public class OTelLogsGrpcService extends LogsServiceGrpc.LogsServiceImplBase {
     public OTelLogsGrpcService(int bufferWriteTimeoutInMillis,
                                final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder,
                                final Buffer<Record<Object>> buffer,
+                               final CircuitBreaker circuitBreaker,
                                final PluginMetrics pluginMetrics,
                                final String metricsPrefix) {
-        this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, pluginMetrics, metricsPrefix, Optional.empty());
+        this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, circuitBreaker, pluginMetrics, metricsPrefix, null);
     }
 
     public OTelLogsGrpcService(int bufferWriteTimeoutInMillis,
                                final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder,
                                final Buffer<Record<Object>> buffer,
+                               final CircuitBreaker circuitBreaker,
                                final PluginMetrics pluginMetrics,
                                final String metricsPrefix,
-                               final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler) {
-        this.requestAcknowledgementHandler = Objects.requireNonNull(requestAcknowledgementHandler);
+                               final RequestAcknowledgementHandler requestAcknowledgementHandler) {
+        this.requestAcknowledgementHandler = requestAcknowledgementHandler;
         this.bufferWriteTimeoutInMillis = bufferWriteTimeoutInMillis;
         this.buffer = buffer;
+        this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
 
         if (metricsPrefix != null) {
             requestsReceivedCounter = pluginMetrics.counter(REQUESTS_RECEIVED, metricsPrefix);
@@ -86,7 +90,6 @@ public class OTelLogsGrpcService extends LogsServiceGrpc.LogsServiceImplBase {
             payloadSizeSummary = pluginMetrics.summary(PAYLOAD_SIZE, metricsPrefix);
             requestProcessDuration = pluginMetrics.timer(REQUEST_PROCESS_DURATION, metricsPrefix);
             requestParsingDuration = pluginMetrics.timer(REQUEST_PARSING_DURATION, metricsPrefix);
-
         } else {
             requestsReceivedCounter = pluginMetrics.counter(REQUESTS_RECEIVED);
             successRequestsCounter = pluginMetrics.counter(SUCCESS_REQUESTS);
@@ -115,6 +118,10 @@ public class OTelLogsGrpcService extends LogsServiceGrpc.LogsServiceImplBase {
     }
 
     private void processRequest(final ExportLogsServiceRequest request, final StreamObserver<ExportLogsServiceResponse> responseObserver) {
+        if (circuitBreaker.isOpen()) {
+            throw new BufferWriteException("Circuit breaker is open.", new TimeoutException("Circuit breaker is open."));
+        }
+
         final List<OpenTelemetryLog> logs;
 
         try {
@@ -134,9 +141,9 @@ public class OTelLogsGrpcService extends LogsServiceGrpc.LogsServiceImplBase {
         final List<Record<Object>> records = byteBuffer
                 ? Collections.emptyList()
                 : logs.stream().map(log -> new Record<Object>(log)).collect(Collectors.toList());
-        final Optional<PendingRequestAcknowledgement> pendingAcknowledgement = byteBuffer
-                ? Optional.empty()
-                : requestAcknowledgementHandler.map(handler -> handler.create(requestContext, records));
+        final PendingRequestAcknowledgement pendingAcknowledgement = byteBuffer || requestAcknowledgementHandler == null
+                ? null
+                : requestAcknowledgementHandler.create(requestContext, records);
         final CompletableFuture<Void> acknowledged;
         try {
             if (byteBuffer) {
@@ -144,9 +151,11 @@ public class OTelLogsGrpcService extends LogsServiceGrpc.LogsServiceImplBase {
             } else {
                 buffer.writeAll(records, bufferWriteTimeoutInMillis);
             }
-            acknowledged = pendingAcknowledgement.map(PendingRequestAcknowledgement::complete).orElse(null);
+            acknowledged = pendingAcknowledgement == null ? null : pendingAcknowledgement.complete();
         } catch (Exception e) {
-            pendingAcknowledgement.ifPresent(PendingRequestAcknowledgement::abandon);
+            if (pendingAcknowledgement != null) {
+                pendingAcknowledgement.abandon();
+            }
             if (ServiceRequestContext.current().isTimedOut()) {
                 LOG.warn("Exception writing to buffer but request already timed out.", e);
                 return;
@@ -162,7 +171,7 @@ public class OTelLogsGrpcService extends LogsServiceGrpc.LogsServiceImplBase {
         }
 
         if (acknowledged != null) {
-            requestAcknowledgementHandler.get().respondWhenAcknowledged(acknowledged, requestContext, responseObserver,
+            requestAcknowledgementHandler.respondWhenAcknowledged(acknowledged, requestContext, responseObserver,
                     ExportLogsServiceResponse.newBuilder().build(), successRequestsCounter::increment);
             return;
         }

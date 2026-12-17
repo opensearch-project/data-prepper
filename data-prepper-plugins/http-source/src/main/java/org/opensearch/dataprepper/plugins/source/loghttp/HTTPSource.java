@@ -59,6 +59,7 @@ public class HTTPSource implements Source<Record<Log>> {
     private static final String HTTP_HEALTH_CHECK_PATH = "/health";
     private ByteDecoder byteDecoder;
     private final InputCodec codec;
+    private final boolean acceptSingleObject;
     private final List<String> metadataHeaders;
     private final HttpHeaderExtractor httpHeaderExtractor;
     private final boolean acknowledgmentsEnabled;
@@ -105,6 +106,7 @@ public class HTTPSource implements Source<Record<Log>> {
             final PluginSetting codecPluginSettings = new PluginSetting(codecConfiguration.getPluginName(), codecConfiguration.getPluginSettings());
             codec = pluginFactory.loadPlugin(InputCodec.class, codecPluginSettings);
         }
+        this.acceptSingleObject = sourceConfig.getAcceptSingleObject();
         httpHeaderExtractor = new HttpHeaderExtractor(metadataHeaders);
         acknowledgmentsEnabled = sourceConfig.isAcknowledgmentsEnabled();
         if (acknowledgmentsEnabled) {
@@ -143,7 +145,7 @@ public class HTTPSource implements Source<Record<Log>> {
             ServerConfiguration serverConfiguration = ConvertConfiguration.convertConfiguration(sourceConfig);
             CreateServer createServer = new CreateServer(serverConfiguration, LOG, pluginMetrics, PLUGIN_NAME, pipelineName);
             final LogHTTPService logHTTPService = new LogHTTPService(serverConfiguration.getBufferTimeoutInMillis(), buffer, pluginMetrics,
-                    codec, httpHeaderExtractor, requestAcknowledgementHandler.orElse(null), acknowledgementExceptionHandler.orElse(null),
+                    codec, acceptSingleObject, httpHeaderExtractor, requestAcknowledgementHandler.orElse(null), acknowledgementExceptionHandler.orElse(null),
                     serverConfiguration.getMaxPendingRequests());
             if (acknowledgementExceptionHandler.isPresent()) {
                 server = createServer.createHTTPServer(buffer, certificateProviderFactory, authenticationProvider,
