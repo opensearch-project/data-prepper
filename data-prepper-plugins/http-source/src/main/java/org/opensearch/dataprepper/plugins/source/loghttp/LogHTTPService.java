@@ -34,7 +34,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Collections;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -76,8 +75,8 @@ public class LogHTTPService {
     private Integer bufferMaxRequestLength;
     private Integer bufferOptimalRequestLength;
     private final HttpHeaderExtractor httpHeaderExtractor;
-    private final Optional<RequestAcknowledgementHandler> requestAcknowledgementHandler;
-    private final Optional<HttpAcknowledgementExceptionHandler> acknowledgementExceptionHandler;
+    private final RequestAcknowledgementHandler requestAcknowledgementHandler;
+    private final HttpAcknowledgementExceptionHandler acknowledgementExceptionHandler;
     private final int maxPendingRequests;
     private final Counter requestsRejectedPendingAcknowledgmentsCounter;
     private final AtomicInteger unfinishedAcknowledgements = new AtomicInteger();
@@ -112,8 +111,8 @@ public class LogHTTPService {
                    final RequestAcknowledgementHandler requestAcknowledgementHandler,
                    final HttpAcknowledgementExceptionHandler acknowledgementExceptionHandler,
                    final int maxPendingRequests) {
-        this.requestAcknowledgementHandler = Optional.ofNullable(requestAcknowledgementHandler);
-        this.acknowledgementExceptionHandler = Optional.ofNullable(acknowledgementExceptionHandler);
+        this.requestAcknowledgementHandler = requestAcknowledgementHandler;
+        this.acknowledgementExceptionHandler = acknowledgementExceptionHandler;
         this.maxPendingRequests = maxPendingRequests;
         this.buffer = buffer;
         this.bufferWriteTimeoutInMillis = bufferWriteTimeoutInMillis;
@@ -156,9 +155,9 @@ public class LogHTTPService {
             return HttpResponse.of(HttpStatus.REQUEST_TIMEOUT);
         }
 
-        if (requestAcknowledgementHandler.isPresent() && acknowledgementExceptionHandler.isPresent() && !buffer.isByteBuffer()) {
+        if (requestAcknowledgementHandler != null && acknowledgementExceptionHandler != null && !buffer.isByteBuffer()) {
             return processAcknowledgedRequest(serviceRequestContext, aggregatedHttpRequest,
-                    requestAcknowledgementHandler.get(), acknowledgementExceptionHandler.get());
+                    requestAcknowledgementHandler, acknowledgementExceptionHandler);
         }
 
         return requestProcessDuration.recordCallable(() -> processRequest(aggregatedHttpRequest));
