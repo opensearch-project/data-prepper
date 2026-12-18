@@ -52,10 +52,15 @@ import org.opensearch.dataprepper.plugins.sink.opensearch.index.TemplateStrategy
 import org.opensearch.dataprepper.plugins.sink.opensearch.index.TemplateType;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.empty;
@@ -64,6 +69,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
@@ -493,10 +499,66 @@ public class OpenSearchSinkTest {
 
         final Ingester ingester = mock(Ingester.class);
         setField(OpenSearchSink.class, objectUnderTest, "ingester", ingester);
+        setField(OpenSearchSink.class, objectUnderTest, "initialized", true);
         final List<Record<Event>> records = Collections.emptyList();
         objectUnderTest.doOutput(records);
 
         verify(ingester).output(records);
+    }
+
+    @Test
+    void doInitialize_after_successful_initialization_does_not_replace_ingester() throws Exception {
+        final OpenSearchSink objectUnderTest = createObjectUnderTest();
+        when(indexManagerFactory.getIndexManager(any(IndexType.class), eq(openSearchClient), any(RestHighLevelClient.class),
+                eq(openSearchSinkConfiguration), any(TemplateStrategy.class), any()))
+                .thenReturn(indexManager);
+
+        try (final MockedConstruction<BulkIngester> bulkIngesters = mockConstruction(BulkIngester.class, (mock, context) -> {
+            if (context.getCount() > 1) {
+                doThrow(new IOException("no permissions for [cluster:monitor/state]")).when(mock).initialize();
+            }
+        })) {
+            objectUnderTest.doInitialize();
+            assertThat(objectUnderTest.isReady(), equalTo(true));
+
+            objectUnderTest.doInitialize();
+            assertThat(objectUnderTest.isReady(), equalTo(true));
+
+            final List<Record<Event>> records = Collections.emptyList();
+            objectUnderTest.doOutput(records);
+
+            assertThat(bulkIngesters.constructed().size(), equalTo(1));
+            verify(bulkIngesters.constructed().get(0)).output(records);
+        }
+        verify(pluginConfigObservable, times(1)).addPluginConfigObserver(any());
+    }
+
+    @Test
+    void doInitialize_called_concurrently_waits_for_the_in_progress_initialization() throws Exception {
+        final OpenSearchSink objectUnderTest = createObjectUnderTest();
+        final ExecutorService executorService = Executors.newSingleThreadExecutor();
+        final List<Future<?>> concurrentInitialization = new ArrayList<>();
+        when(indexManagerFactory.getIndexManager(any(IndexType.class), eq(openSearchClient), any(RestHighLevelClient.class),
+                eq(openSearchSinkConfiguration), any(TemplateStrategy.class), any()))
+                .thenAnswer(invocation -> {
+                    final Future<?> future = executorService.submit(objectUnderTest::doInitialize);
+                    concurrentInitialization.add(future);
+                    Thread.sleep(200);
+                    assertThat(future.isDone(), equalTo(false));
+                    return indexManager;
+                });
+
+        try (final MockedConstruction<BulkIngester> bulkIngesters = mockConstruction(BulkIngester.class)) {
+            objectUnderTest.doInitialize();
+
+            concurrentInitialization.get(0).get(10, TimeUnit.SECONDS);
+            assertThat(objectUnderTest.isReady(), equalTo(true));
+            assertThat(bulkIngesters.constructed().size(), equalTo(1));
+        } finally {
+            executorService.shutdownNow();
+        }
+        verify(indexManagerFactory, times(1)).getIndexManager(any(IndexType.class), eq(openSearchClient), any(RestHighLevelClient.class),
+                eq(openSearchSinkConfiguration), any(TemplateStrategy.class), any());
     }
 
     @Test
