@@ -6,7 +6,6 @@
 package org.opensearch.dataprepper.plugins.processor.state;
 
 import org.opensearch.dataprepper.processor.state.ProcessorState;
-import com.google.common.primitives.SignedBytes;
 import org.mapdb.BTreeMap;
 import org.mapdb.DBMaker;
 import org.mapdb.Serializer;
@@ -27,11 +26,30 @@ public class MapDbProcessorState<V> implements ProcessorState<byte[], V> {
     private static class SignedByteArraySerializer extends SerializerByteArray {
         @Override
         public int compare(byte[] o1, byte[] o2) {
-            return SignedBytes.lexicographicalComparator().compare(o1, o2);
+            final int length = Math.max(o1.length, o2.length);
+            for (int position = 0; position < length; position++) {
+                final int comparison = Integer.compare(byteAt(o1, position, length), byteAt(o2, position, length));
+                if (comparison != 0) {
+                    return comparison;
+                }
+            }
+            return Integer.compare(o1.length, o2.length);
+        }
+
+        private static int byteAt(final byte[] key, final int position, final int length) {
+            final int offset = length - key.length;
+            final int unsignedValue = position < offset
+                    ? (key.length > 0 && key[0] < 0 ? 0xFF : 0x00)
+                    : key[position - offset] & 0xFF;
+            return position == 0 ? (byte) unsignedValue : unsignedValue;
         }
     }
 
     private static final SignedByteArraySerializer SIGNED_BYTE_ARRAY_SERIALIZER = new SignedByteArraySerializer();
+
+    private static BigInteger numericValueOf(final byte[] key) {
+        return key.length == 0 ? BigInteger.ZERO : new BigInteger(key);
+    }
 
     private final BTreeMap<byte[], V> map;
     private final File dbFile;
@@ -106,10 +124,13 @@ public class MapDbProcessorState<V> implements ProcessorState<byte[], V> {
      * @return KeyRange containing the two endpoints
      */
     private KeyRange getIterationEndpoints(final int segments, final int index) {
-        final BigInteger lowEnd = new BigInteger(map.firstKey());
-        final BigInteger highEnd = new BigInteger(map.lastKey());
-        final BigInteger step = highEnd.subtract(lowEnd).divide(new BigInteger(String.valueOf(segments)));
-        final byte[] lowIndex = lowEnd.add(step.multiply(new BigInteger(String.valueOf(index)))).toByteArray();
+        final byte[] firstKey = map.firstKey();
+        final BigInteger lowEnd = numericValueOf(firstKey);
+        final BigInteger highEnd = numericValueOf(map.lastKey());
+        final BigInteger step = highEnd.subtract(lowEnd).divide(BigInteger.valueOf(segments));
+        final byte[] lowIndex = index == 0 ?
+                firstKey :
+                lowEnd.add(step.multiply(BigInteger.valueOf(index))).toByteArray();
         final byte[] highIndex =
                 index == segments - 1 ?
                         highEnd.add(new BigInteger("1")).toByteArray() :
