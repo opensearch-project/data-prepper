@@ -65,7 +65,12 @@ public class IcebergService {
         this.eventFactory = eventFactory;
         final Path shuffleBaseDir = resolveShuffleBaseDir(sourceConfig.getShuffleConfig());
         this.shuffleStorage = new LocalDiskShuffleStorage(shuffleBaseDir);
-        this.shuffleStorage.cleanupAll();
+        // Do not delete existing shuffle output here. If the process restarts
+        // while a snapshot is being shuffled, the coordination store still
+        // holds the COMPLETED SHUFFLE_WRITE partitions for that snapshot and
+        // they are never run again, so their output must survive the restart
+        // for the SHUFFLE_READ tasks to consume. Completed snapshots clean up
+        // their own shuffle directories.
     }
 
     public void start(final Buffer<Record<Event>> buffer) {
