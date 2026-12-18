@@ -59,4 +59,16 @@ public interface SourceCompletenessFactory {
      * @throws IllegalArgumentException if expectedPollInterval is zero or negative
      */
     SourceCompleteness create(String scope, Duration expectedPollInterval);
+
+    /**
+     * Whether completeness metrics are enabled. When this returns {@code false},
+     * {@link #create(String, Duration)} returns a tracker that publishes nothing, so a source can
+     * skip completeness-specific work and log messages.
+     *
+     * @return {@code true} when trackers created by this factory publish metrics
+     * @since 2.18
+     */
+    default boolean isEnabled() {
+        return true;
+    }
 }

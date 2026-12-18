@@ -1179,6 +1179,7 @@ public class KafkaCustomConsumerTest {
 
     private SourceCompletenessFactory completenessFactoryReturning(final SourceCompleteness completeness) {
         final SourceCompletenessFactory factory = mock(SourceCompletenessFactory.class);
+        when(factory.isEnabled()).thenReturn(true);
         when(factory.create(any(String.class), any(Duration.class))).thenReturn(completeness);
         return factory;
     }
@@ -1219,8 +1220,19 @@ public class KafkaCustomConsumerTest {
     }
 
     @Test
+    public void completeness_is_not_tracked_when_completeness_metrics_are_disabled() throws Exception {
+        final SourceCompletenessFactory factory = mock(SourceCompletenessFactory.class);
+        when(factory.isEnabled()).thenReturn(false);
+
+        consumer = createObjectUnderTestWithCompleteness(true, factory);
+
+        verify(factory, never()).create(any(), any());
+    }
+
+    @Test
     public void completeness_is_not_tracked_without_acknowledgements() throws Exception {
         final SourceCompletenessFactory factory = mock(SourceCompletenessFactory.class);
+        when(factory.isEnabled()).thenReturn(true);
         final TopicPartition topicPartition = new TopicPartition(TOPIC_NAME, testPartition);
 
         consumer = createObjectUnderTestWithCompleteness(false, factory);
@@ -1237,6 +1249,7 @@ public class KafkaCustomConsumerTest {
     public void completeness_is_not_tracked_with_auto_commit() throws Exception {
         when(topicConfig.getAutoCommit()).thenReturn(true);
         final SourceCompletenessFactory factory = mock(SourceCompletenessFactory.class);
+        when(factory.isEnabled()).thenReturn(true);
         final TopicPartition topicPartition = new TopicPartition(TOPIC_NAME, testPartition);
 
         consumer = createObjectUnderTestWithCompleteness(true, factory);
