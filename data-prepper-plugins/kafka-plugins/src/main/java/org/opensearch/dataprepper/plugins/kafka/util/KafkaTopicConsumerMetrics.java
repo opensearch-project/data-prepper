@@ -6,6 +6,7 @@
 package org.opensearch.dataprepper.plugins.kafka.util;
 
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.Timer;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
@@ -46,6 +47,7 @@ public class KafkaTopicConsumerMetrics {
     static final String NUMBER_OF_PARTITIONS_REVOKED = "numberOfPartitionsRevoked";
     static final String RECORDS_LAG_PER_PARTITION = "recordsLagPerPartition";
     static final String RECORDS_PROCESSING_LATENCY = "recordsProcessingLatency";
+    static final String EVENTS_PER_RECORD = "eventsPerRecord";
     // kafka-clients metric key; stored raw, inverted at read time (see update()).
     private static final String ASSIGNED_PARTITIONS = "assigned-partitions";
 
@@ -70,6 +72,7 @@ public class KafkaTopicConsumerMetrics {
     private final Counter numberOfRebalances;
     private final Counter numberOfPartitionsRevoked;
     private final Timer recordsProcessingLatency;
+    private final DistributionSummary eventsPerRecord;
     private final int configuredWorkers;
 
     private final Map<String, Double> perPartitionLag = new ConcurrentHashMap<>();
@@ -105,6 +108,7 @@ public class KafkaTopicConsumerMetrics {
         this.numberOfRebalances = pluginMetrics.counter(getTopicMetricName(NUMBER_OF_REBALANCES, topicNameInMetrics));
         this.numberOfPartitionsRevoked = pluginMetrics.counter(getTopicMetricName(NUMBER_OF_PARTITIONS_REVOKED, topicNameInMetrics));
         this.recordsProcessingLatency = pluginMetrics.timer(getTopicMetricName(RECORDS_PROCESSING_LATENCY, topicNameInMetrics));
+        this.eventsPerRecord = pluginMetrics.summary(getTopicMetricName(EVENTS_PER_RECORD, topicNameInMetrics));
         registerScalingGauges(topicNameInMetrics);
         lastPollTime = Instant.now();
     }
@@ -249,6 +253,14 @@ public class KafkaTopicConsumerMetrics {
 
     public void recordProcessingLatency(final long durationMillis) {
         recordsProcessingLatency.record(durationMillis, TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Records how many events a single Kafka record decoded into.
+     * @param numberOfEvents the number of events decoded from one Kafka record
+     */
+    public void recordEventsPerRecord(final int numberOfEvents) {
+        eventsPerRecord.record(numberOfEvents);
     }
 
     // Drop a closed consumer's entries so they stop skewing the aggregate gauges.

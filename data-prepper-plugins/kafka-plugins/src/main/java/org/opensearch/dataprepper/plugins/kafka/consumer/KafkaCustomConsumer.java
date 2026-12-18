@@ -777,7 +777,9 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
                         final long receivedTimeStamp = getRecordTimeStamp(consumerRecord, Instant.now().toEpochMilli());
                         final EventType eventType = getEventType(consumerRecord);
 
+                        final int eventCountBeforeParse = eventRecords.size();
                         byteDecoder.parse(decompressedInputStream, Instant.ofEpochMilli(receivedTimeStamp), eventType, eventRecords::add);
+                        topicMetrics.recordEventsPerRecord(eventRecords.size() - eventCountBeforeParse);
                     } else {
                         JsonNode jsonNode = objectMapper.readValue(decompressedInputStream, JsonNode.class);
 
