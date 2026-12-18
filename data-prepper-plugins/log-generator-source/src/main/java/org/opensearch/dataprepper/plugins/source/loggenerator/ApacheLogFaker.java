@@ -8,6 +8,7 @@ package org.opensearch.dataprepper.plugins.source.loggenerator;
 import java.time.Duration;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.Random;
 
 /**
@@ -55,7 +56,8 @@ public class ApacheLogFaker {
     private static final String[] FAKE_URIS = new String[] {"/list", "/explore", "/search/tag/list", "/apps/cart.jsp?appID="};
     private static final String[] FAKE_STATUS = new String[] {"200", "404", "500", "301"};
     private final Random random = new Random();
-    private final DateTimeFormatter dateTimeFormatter = DateTimeFormatter.ofPattern("dd/MMM/y:HH:mm:ss Z");
+    // Apache httpd writes English month names whatever the locale of the server
+    private final DateTimeFormatter dateTimeFormatter = DateTimeFormatter.ofPattern("dd/MMM/y:HH:mm:ss Z", Locale.ENGLISH);
     private final String[] passwords;
 
     public ApacheLogFaker() {

@@ -207,7 +207,7 @@ class DateProcessorTests {
         dateProcessor = createObjectUnderTest();
 
         testData = getTestData();
-        testData.put("logDate", expectedDateTime.format(DateTimeFormatter.ofPattern(pattern2)));
+        testData.put("logDate", expectedDateTime.format(DateTimeFormatter.ofPattern(pattern2, Locale.ROOT)));
 
         final Record<Event> record = buildRecordWithEvent(testData);
         final List<Record<Event>> processedRecords = (List<Record<Event>>) dateProcessor.doExecute(Collections.singletonList(record));
@@ -232,7 +232,7 @@ class DateProcessorTests {
         dateProcessor = createObjectUnderTest();
 
         testData = getTestData();
-        testData.put("logDate", expectedDateTime.format(DateTimeFormatter.ofPattern(pattern2)));
+        testData.put("logDate", expectedDateTime.format(DateTimeFormatter.ofPattern(pattern2, Locale.ROOT)));
 
         final Record<Event> record = buildRecordWithEvent(testData);
         final List<Record<Event>> processedRecords = (List<Record<Event>>) dateProcessor.doExecute(Collections.singletonList(record));
@@ -331,11 +331,11 @@ class DateProcessorTests {
                 arguments("epoch_micro", epochMicros, "epoch_milli", Long.toString(epochMicros/1000)),
                 arguments("epoch_micro", epochMicros, testFormat, zdtMicros.format(DateTimeFormatter.ofPattern(testFormat))),
                 arguments("epoch_micro", epochMicros, defaultFormat, zdtMicros.format(DateTimeFormatter.ofPattern(defaultFormat))),
-                arguments(testNanosFormat, zdtNanos.format(DateTimeFormatter.ofPattern(testNanosFormat)), "epoch_second", Long.toString(epochSeconds)),
-                arguments(testNanosFormat, zdtNanos.format(DateTimeFormatter.ofPattern(testNanosFormat)), "epoch_milli", Long.toString(epochNanos/1000_000)),
-                arguments(testNanosFormat, zdtNanos.format(DateTimeFormatter.ofPattern(testNanosFormat)), "epoch_nano", Long.toString(epochNanos)),
-                arguments(testNanosFormat, zdtNanos.format(DateTimeFormatter.ofPattern(testNanosFormat)), "epoch_micro", Long.toString(epochNanos/1000)),
-                arguments(testNanosFormat, zdtNanos.format(DateTimeFormatter.ofPattern(testNanosFormat)), defaultFormat, zdtNanos.format(DateTimeFormatter.ofPattern(defaultFormat)))
+                arguments(testNanosFormat, zdtNanos.format(DateTimeFormatter.ofPattern(testNanosFormat, Locale.ROOT)), "epoch_second", Long.toString(epochSeconds)),
+                arguments(testNanosFormat, zdtNanos.format(DateTimeFormatter.ofPattern(testNanosFormat, Locale.ROOT)), "epoch_milli", Long.toString(epochNanos/1000_000)),
+                arguments(testNanosFormat, zdtNanos.format(DateTimeFormatter.ofPattern(testNanosFormat, Locale.ROOT)), "epoch_nano", Long.toString(epochNanos)),
+                arguments(testNanosFormat, zdtNanos.format(DateTimeFormatter.ofPattern(testNanosFormat, Locale.ROOT)), "epoch_micro", Long.toString(epochNanos/1000)),
+                arguments(testNanosFormat, zdtNanos.format(DateTimeFormatter.ofPattern(testNanosFormat, Locale.ROOT)), defaultFormat, zdtNanos.format(DateTimeFormatter.ofPattern(defaultFormat)))
         );
     }
     
@@ -473,7 +473,7 @@ class DateProcessorTests {
         dateProcessor = createObjectUnderTest();
 
         Map<String, Object> testData = getTestData();
-        testData.put("logDate", expectedDateTime.minus(10, ChronoUnit.YEARS).format(DateTimeFormatter.ofPattern(pattern)));
+        testData.put("logDate", expectedDateTime.minus(10, ChronoUnit.YEARS).format(DateTimeFormatter.ofPattern(pattern, Locale.ROOT)));
 
         final Record<Event> record = buildRecordWithEvent(testData);
         final List<Record<Event>> processedRecords = (List<Record<Event>>) dateProcessor.doExecute(Collections.singletonList(record));
@@ -530,7 +530,7 @@ class DateProcessorTests {
         dateProcessor = createObjectUnderTest();
 
         Map<String, Object> testData = getTestData();
-        testData.put("logDate", expectedDateTime.format(DateTimeFormatter.ofPattern(pattern)));
+        testData.put("logDate", expectedDateTime.format(DateTimeFormatter.ofPattern(pattern, Locale.ROOT)));
 
         final Record<Event> record = buildRecordWithEvent(testData);
         final List<Record<Event>> processedRecords = (List<Record<Event>>) dateProcessor.doExecute(Collections.singletonList(record));
@@ -559,7 +559,7 @@ class DateProcessorTests {
         dateProcessor = createObjectUnderTest();
 
         Map<String, Object> testData = getTestData();
-        String formattedExpectedTime = expectedDateTime.format(DateTimeFormatter.ofPattern(pattern));
+        String formattedExpectedTime = expectedDateTime.format(DateTimeFormatter.ofPattern(pattern, Locale.ROOT));
         testData.put("logDate", formattedExpectedTime);
 
         final Record<Event> record = buildRecordWithEvent(testData);
