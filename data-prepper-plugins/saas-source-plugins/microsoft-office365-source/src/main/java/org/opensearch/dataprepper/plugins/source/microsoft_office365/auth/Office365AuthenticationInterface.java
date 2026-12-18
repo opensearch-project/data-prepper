@@ -24,9 +24,22 @@ public interface Office365AuthenticationInterface extends AuthenticationInterfac
     String getTenantId();
 
     /**
-     * Gets the current access token.
+     * Gets the current access token for the Management API (manage.office.com).
      *
      * @return The access token
      */
     String getAccessToken();
+
+    /**
+     * Gets the current access token for the Microsoft Graph API (graph.microsoft.com).
+     * Used by Message Trace which requires a different OAuth2 scope.
+     *
+     * @return The Graph API access token
+     */
+    String getGraphAccessToken();
+
+    /**
+     * Renews the Graph API credentials.
+     */
+    void renewGraphCredentials();
 }

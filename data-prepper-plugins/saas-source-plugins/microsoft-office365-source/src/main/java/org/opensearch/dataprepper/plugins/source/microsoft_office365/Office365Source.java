@@ -32,7 +32,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Arrays;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.time.Instant;
 
 import static org.opensearch.dataprepper.plugins.source.microsoft_office365.utils.Constants.PLUGIN_NAME;
@@ -48,7 +47,6 @@ public class Office365Source extends CrawlerSourcePlugin {
     private final Office365AuthenticationInterface office365AuthProvider;
     private final Office365Service office365Service;
     private final VendorAPIMetricsRecorder vendorAPIMetricsRecorder;
-    private final AtomicBoolean isRunning = new AtomicBoolean(false);
 
     @DataPrepperPluginConstructor
     public Office365Source(final PluginMetrics pluginMetrics,
@@ -68,8 +66,6 @@ public class Office365Source extends CrawlerSourcePlugin {
         this.office365AuthProvider = office365AuthProvider;
         this.office365Service = office365Service;
         this.vendorAPIMetricsRecorder = vendorAPIMetricsRecorder;
-        
-        // Enable subscription metrics at the earliest possible point - plugin initialization
         this.vendorAPIMetricsRecorder.enableSubscriptionMetrics();
     }
 
@@ -82,11 +78,16 @@ public class Office365Source extends CrawlerSourcePlugin {
             office365AuthProvider.initCredentials();
             
             // Only proceed with service initialization if credentials are available
-            office365Service.initializeSubscriptions();
+            try {
+                office365Service.initializeSubscriptions();
+            } catch (Exception e) {
+                LOG.warn("Failed to initialize audit log subscriptions. " +
+                        "Audit log types may not work, but Message Trace will still be attempted. Error: {}",
+                        e.getMessage());
+            }
             super.start(buffer);
         } catch (Exception e) {
             LOG.error("Error starting Office365 Source Plugin", e);
-            isRunning.set(false);
             throw new RuntimeException("Failed to start Office365 Source Plugin", e);
         }
     }
