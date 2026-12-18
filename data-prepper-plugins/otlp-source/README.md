@@ -39,6 +39,7 @@ otel-telemetry-pipeline:
 - metrics_path(Optional) => A `String` which represents the path for sending unframed HTTP requests for metrics. It should start with `/` and length should be at least 1. Default is `/opentelemetry.proto.collector.metrics.v1.MetricsService/Export`.
 - traces_path(Optional) => A `String` which represents the path for sending unframed HTTP requests for traces. It should start with `/` and length should be at least 1. Default is `/opentelemetry.proto.collector.trace.v1.TraceService/Export`.
 - request_timeout(Optional) => An `int` represents request timeout in millis. Default is `10000`.
+- acknowledgments(Optional) => A `boolean` that enables end-to-end acknowledgments. When `true`, the source answers each request only after the sinks acknowledge every event in it. A negative acknowledgment returns gRPC `UNAVAILABLE` or HTTP `429` with `Retry-After`; `request_timeout` is the only deadline, so it must be longer than the sink flush time, and Data Prepper logs a warning at startup when it is not. The OpenSearch sink holds a partial bulk request for up to `flush_timeout` (default `60000`), so lower it below `request_timeout`, for example `request_timeout: 30000` on the source with `flush_timeout: 5000` on the sink. On shutdown, new requests get gRPC `UNAVAILABLE` or HTTP `503` while the source waits up to `request_timeout` for pending requests. The pipeline must pass the strict acknowledgment checks at startup: no processor that needs peer forwarding or holds events, no byte buffer, a failure pipeline (`dlq_pipeline`), and every sink uses the failure pipeline or its own DLQ. Default is `false`.
 - health_check_service(Optional) => A boolean enables a gRPC health check service under `grpc.health.v1.Health/Check`. Default is `false`.
 - proto_reflection_service(Optional) => A boolean enables a reflection service for Protobuf services (see [ProtoReflectionService](https://grpc.github.io/grpc-java/javadoc/io/grpc/protobuf/services/ProtoReflectionService.html) and [gRPC reflection](https://github.com/grpc/grpc-java/blob/master/documentation/server-reflection-tutorial.md) docs). Default is `false`.
 - unframed_requests(Optional) => A boolean to enable requests not framed using the gRPC wire protocol. When `health_check_service` is true and `unframed_requests` is true, enables HTTP health check service under `/health`.
@@ -67,6 +68,8 @@ otel-telemetry-pipeline:
 ### Retry Information
 
 Data Prepper replies with a `RetryInfo` specifying how long to wait for the next request in case backpressure builds up. The retry information is implemented as exponential backoff, with a max delay of `retry_info.max_delay`.
+
+Over gRPC, a request that is larger than the buffer capacity is answered with `RESOURCE_EXHAUSTED` without a `RetryInfo`, because retrying it cannot succeed.
 
 ```yaml
 source:
@@ -122,6 +125,12 @@ create a plugin which implements [`GrpcAuthenticationProvider`](../armeria-commo
 - `badRequests`: measures total number of requests with invalid format processed by OTLP source plugin.
 - `requestsTooLarge`: measures total number of requests that exceed the maximum allowed size.
 - `internalServerError`: measures total number of requests processed by OTLP source with custom exception type.
+- `requestsAcknowledged`: measures total number of requests whose events were all positively acknowledged by the sinks, including requests that timed out before the acknowledgment arrived. Only emitted when `acknowledgments` is `true`. `successRequests` counts only the requests that were answered with a success response.
+- `requestsNegativelyAcknowledged`: measures total number of requests whose events were negatively acknowledged by a sink. Only emitted when `acknowledgments` is `true`.
+- `requestsRejectedShuttingDown`: measures total number of requests rejected because the source is shutting down. Only emitted when `acknowledgments` is `true`.
+
+### Gauge
+- `requestsPendingAcknowledgement`: the number of requests currently waiting for their events to be acknowledged. Only emitted when `acknowledgments` is `true`.
 
 ### Timer
 

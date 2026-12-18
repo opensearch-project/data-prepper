@@ -16,6 +16,8 @@ import io.micrometer.core.instrument.Counter;
 import org.opensearch.dataprepper.SourceCircuitBreaker;
 import org.opensearch.dataprepper.CircuitBreakerDecoratingHttpService;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
+import org.opensearch.dataprepper.armeria.acknowledgements.RequestAcknowledgementHandler;
+import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManager;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPlugin;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPluginConstructor;
 import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
@@ -42,6 +44,8 @@ import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 
 @DataPrepperPlugin(name = "otlp_traces",
@@ -59,46 +63,69 @@ public class OTelTraceSource implements Source<Record<Object>> {
     private final PluginFactory pluginFactory;
     private final CertificateProviderFactory certificateProviderFactory;
     private final String pipelineName;
+    private final RequestAcknowledgementHandler requestAcknowledgementHandler;
     private final SourceCircuitBreaker sourceCircuitBreaker;
     private Server server;
     private final ByteDecoder byteDecoder;
+
+    public OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig,
+                           final PluginMetrics pluginMetrics,
+                           final PluginFactory pluginFactory,
+                           final PipelineDescription pipelineDescription) {
+        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, new CertificateProviderFactory(oTelTraceSourceConfig),
+                pipelineDescription, null, null);
+    }
 
     @DataPrepperPluginConstructor
     public OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig,
                            final PluginMetrics pluginMetrics,
                            final PluginFactory pluginFactory,
                            final PipelineDescription pipelineDescription,
+                           final AcknowledgementSetManager acknowledgementSetManager,
                            final CircuitBreaker circuitBreaker) {
         this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, new CertificateProviderFactory(oTelTraceSourceConfig),
-                pipelineDescription, circuitBreaker);
+                pipelineDescription, acknowledgementSetManager, circuitBreaker);
     }
 
-    // Legacy public constructor kept for backwards compatibility with existing unit tests.
-    public OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig,
-                           final PluginMetrics pluginMetrics,
-                           final PluginFactory pluginFactory,
-                           final PipelineDescription pipelineDescription) {
-        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, new CertificateProviderFactory(oTelTraceSourceConfig),
-                pipelineDescription, null);
-    }
-
-    // accessible only in the same package for unit test
     OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig,
                     final PluginMetrics pluginMetrics,
                     final PluginFactory pluginFactory,
                     final CertificateProviderFactory certificateProviderFactory,
                     final PipelineDescription pipelineDescription) {
-        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null);
+        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null, null);
     }
 
-    // accessible only in the same package for unit test - allows passing a CircuitBreaker
     OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig,
                     final PluginMetrics pluginMetrics,
                     final PluginFactory pluginFactory,
                     final CertificateProviderFactory certificateProviderFactory,
                     final PipelineDescription pipelineDescription,
                     final CircuitBreaker circuitBreaker) {
+        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null, circuitBreaker);
+    }
+
+    OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig,
+                    final PluginMetrics pluginMetrics,
+                    final PluginFactory pluginFactory,
+                    final CertificateProviderFactory certificateProviderFactory,
+                    final PipelineDescription pipelineDescription,
+                    final AcknowledgementSetManager acknowledgementSetManager) {
+        this(oTelTraceSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription,
+                acknowledgementSetManager, null);
+    }
+
+    OTelTraceSource(final OTelTraceSourceConfig oTelTraceSourceConfig,
+                    final PluginMetrics pluginMetrics,
+                    final PluginFactory pluginFactory,
+                    final CertificateProviderFactory certificateProviderFactory,
+                    final PipelineDescription pipelineDescription,
+                    final AcknowledgementSetManager acknowledgementSetManager,
+                    final CircuitBreaker circuitBreaker) {
         oTelTraceSourceConfig.validateAndInitializeCertAndKeyFileInS3();
+        this.requestAcknowledgementHandler = oTelTraceSourceConfig.isAcknowledgmentsEnabled()
+                ? new RequestAcknowledgementHandler(acknowledgementSetManager,
+                        Duration.ofMillis(oTelTraceSourceConfig.getRequestTimeoutInMillis()), pluginMetrics)
+                : null;
         this.oTelTraceSourceConfig = oTelTraceSourceConfig;
         this.pluginMetrics = pluginMetrics;
         this.pluginFactory = pluginFactory;
@@ -106,6 +133,21 @@ public class OTelTraceSource implements Source<Record<Object>> {
         this.pipelineName = pipelineDescription.getPipelineName();
         this.sourceCircuitBreaker = new SourceCircuitBreaker(circuitBreaker);
         this.byteDecoder = new OTelTraceDecoder(oTelTraceSourceConfig.getOutputFormat());
+    }
+
+    @Override
+    public boolean areAcknowledgementsEnabled() {
+        return oTelTraceSourceConfig.isAcknowledgmentsEnabled();
+    }
+
+    @Override
+    public boolean requiresStrictAcknowledgementValidation() {
+        return oTelTraceSourceConfig.isAcknowledgmentsEnabled();
+    }
+
+    @Override
+    public Optional<Duration> getAcknowledgementTimeout() {
+        return Optional.ofNullable(requestAcknowledgementHandler).map(RequestAcknowledgementHandler::getRequestTimeout);
     }
 
     @Override
@@ -177,7 +219,7 @@ public class OTelTraceSource implements Source<Record<Object>> {
                                       final CircuitBreaker circuitBreaker) {
         com.linecorp.armeria.server.grpc.GrpcService grpcService = new GrpcService(
                 pluginFactory, otelProtoDecoder, oTelTraceSourceConfig, pluginMetrics, pipelineName, circuitBreaker)
-                .create(buffer, serverBuilder);
+                .create(buffer, serverBuilder, requestAcknowledgementHandler);
 
         if (CompressionOption.NONE.equals(oTelTraceSourceConfig.getCompression())) {
             serverBuilder.service(grpcService);
@@ -187,7 +229,8 @@ public class OTelTraceSource implements Source<Record<Object>> {
     }
 
     private void configureHttpService(ServerBuilder serverBuilder, final OTelProtoCodec.OTelProtoDecoder otelProtoDecoder, Buffer<Record<Object>> buffer) {
-        new HttpService(pluginMetrics, otelProtoDecoder, oTelTraceSourceConfig, pluginFactory).create(serverBuilder, buffer);
+        new HttpService(pluginMetrics, otelProtoDecoder, oTelTraceSourceConfig, pluginFactory).create(serverBuilder, buffer,
+                requestAcknowledgementHandler);
     }
 
     private void configureHeadersAndHealthCheck(ServerBuilder serverBuilder) {
@@ -249,6 +292,10 @@ public class OTelTraceSource implements Source<Record<Object>> {
     @Override
     public void stop() {
         if (server != null) {
+            if (requestAcknowledgementHandler != null) {
+                requestAcknowledgementHandler.prepareForShutdown();
+                requestAcknowledgementHandler.awaitPendingRequests(Duration.ofMillis(oTelTraceSourceConfig.getRequestTimeoutInMillis()));
+            }
             try {
                 server.stop().get();
             } catch (ExecutionException ex) {
