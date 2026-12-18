@@ -32,6 +32,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -59,6 +60,7 @@ import org.opensearch.dataprepper.plugins.kafka.producer.KafkaCustomProducer;
 import org.opensearch.dataprepper.plugins.kafka.util.KafkaTopicConsumerMetrics;
 import org.opensearch.dataprepper.plugins.kafka.util.MessageFormat;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
@@ -311,6 +313,50 @@ public class KafkaCustomConsumerTest {
         final Event bufferedEvent = bufferedRecords.get(0).getData();
         assertThat(bufferedEvent.getMetadata().getEventType(), equalTo(eventType.toString()));
         assertThat(bufferedEvent.get(testKey1, String.class), equalTo(testValue1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 5})
+    public void consumeRecords_withByteDecoder_recordsNumberOfDecodedEventsPerRecord(final int numberOfEvents) throws Exception {
+        final String topic = topicConfig.getName();
+        consumerRecords = createBytesRecordsWithEventTypeHeader(topic, EventType.LOG);
+        when(kafkaConsumer.poll(any(Duration.class))).thenReturn(consumerRecords);
+        final ByteDecoder byteDecoder = mock(ByteDecoder.class);
+        doAnswer(invocation -> {
+            final Consumer<Record<Event>> eventConsumer = invocation.getArgument(3);
+            for (int i = 0; i < numberOfEvents; i++) {
+                eventConsumer.accept(new Record<>(JacksonEvent.builder()
+                        .withEventType(EventType.LOG.toString())
+                        .withData(Map.of(testKey1, testValue1))
+                        .build()));
+            }
+            return null;
+        }).when(byteDecoder).parse(any(InputStream.class), any(Instant.class), any(EventType.class), any());
+        consumer = createObjectUnderTest("bytes", false, byteDecoder);
+
+        consumer.onPartitionsAssigned(List.of(new TopicPartition(topic, testPartition)));
+        consumer.consumeRecords();
+
+        verify(topicMetrics).recordEventsPerRecord(numberOfEvents);
+    }
+
+    @Test
+    public void consumeRecords_withByteDecoderThatThrows_doesNotRecordEventsPerRecord() throws Exception {
+        final String topic = topicConfig.getName();
+        consumerRecords = createBytesRecordsWithEventTypeHeader(topic, EventType.LOG);
+        when(kafkaConsumer.poll(any(Duration.class))).thenReturn(consumerRecords);
+        final ByteDecoder byteDecoder = mock(ByteDecoder.class);
+        doThrow(new IOException("decode failure")).when(byteDecoder)
+                .parse(any(InputStream.class), any(Instant.class), any(EventType.class), any());
+        consumer = createObjectUnderTest("bytes", false, byteDecoder);
+
+        consumer.onPartitionsAssigned(List.of(new TopicPartition(topic, testPartition)));
+        try {
+            consumer.consumeRecords();
+        } catch (final Exception e) {
+        }
+
+        verify(topicMetrics, never()).recordEventsPerRecord(anyInt());
     }
 
     @ParameterizedTest
