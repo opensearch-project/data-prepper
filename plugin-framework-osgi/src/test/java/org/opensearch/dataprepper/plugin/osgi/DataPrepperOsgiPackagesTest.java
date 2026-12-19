@@ -13,10 +13,16 @@ package org.opensearch.dataprepper.plugin.osgi;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
+import static java.util.stream.Collectors.toList;
 import static org.hamcrest.CoreMatchers.containsString;
+import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -139,9 +145,41 @@ class DataPrepperOsgiPackagesTest {
     }
 
     @Test
-    void buildSystemPackagesExtra_contains_slf4j_package() {
-        final String result = DataPrepperOsgiPackages.buildSystemPackagesExtra();
-        assertThat(result, containsString(DataPrepperOsgiPackages.SLF4J_PACKAGE));
+    void buildSystemPackagesExtra_exports_slf4j_with_its_resolved_version() {
+        assertThat(DataPrepperOsgiPackages.buildSystemPackagesExtra(), containsString("org.slf4j;version=\""));
+    }
+
+    @Test
+    void loadDataPrepperPackages_includes_gcp_api_package() {
+        assertTrue(DataPrepperOsgiPackages.loadDataPrepperPackages().contains("org.opensearch.dataprepper.gcp.api"),
+                "Should include the gcp-plugin-api package so bundles share the host's GcpCredentialsSupplier");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"org.slf4j", "org.slf4j.event", "org.slf4j.helpers", "org.slf4j.spi"})
+    void loadThirdPartyPackages_includes_every_slf4j_package(final String packageName) {
+        assertTrue(exportsPackage(DataPrepperOsgiPackages.loadThirdPartyPackages(), packageName),
+                "Embedded libraries import " + packageName + "; without it their bundle does not resolve");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "com.google.auth", "com.google.auth.oauth2", "com.google.auth.http", "com.google.auth.mtls",
+            "com.google.api.client.http", "com.google.api.client.http.javanet", "com.google.api.client.json",
+            "com.google.api.client.json.webtoken", "com.google.api.client.util"})
+    void loadThirdPartyPackages_includes_google_auth_and_http_client_packages(final String packageName) {
+        assertTrue(exportsPackage(DataPrepperOsgiPackages.loadThirdPartyPackages(), packageName),
+                "A GCS bundle imports " + packageName + " from the host");
+    }
+
+    @Test
+    void buildSystemPackagesExtra_exports_each_package_once() {
+        final List<String> packageNames = Arrays.stream(DataPrepperOsgiPackages.buildSystemPackagesExtra().split(","))
+                .map(clause -> clause.split(";")[0])
+                .collect(toList());
+        final Set<String> distinct = new HashSet<>(packageNames);
+
+        assertThat(packageNames.size(), is(distinct.size()));
     }
 
     @Test
@@ -206,8 +244,8 @@ class DataPrepperOsgiPackagesTest {
         final String result = DataPrepperOsgiPackages.buildSystemPackagesExtra();
         final String resolvedVersion = DataPrepperOsgiPackages.resolveOsgiVersion();
 
-        // slf4j should NOT have the Data Prepper API version attached
-        final String versionedSlf4j = DataPrepperOsgiPackages.SLF4J_PACKAGE + ";version=\"" + resolvedVersion + "\"";
+        // slf4j carries its own resolved version, NOT the Data Prepper API version
+        final String versionedSlf4j = "org.slf4j;version=\"" + resolvedVersion + "\"";
         assertThat("slf4j should not have Data Prepper API version",
                 result, not(containsString(versionedSlf4j)));
     }
