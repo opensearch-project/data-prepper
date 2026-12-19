@@ -105,8 +105,12 @@ public class OsgiFrameworkRunner implements PluginProviderRegistrar {
             pluginProviderRegistrationComplete = true;
             LOG.info("OSGi plugin framework initialized successfully");
         } catch (final BundleException e) {
+            shutdown();
             throw new RuntimeException("Failed to start OSGi framework. Aborting startup.", e);
         } catch (final BundleLoadException e) {
+            // Spring does not run @PreDestroy for a bean whose init failed. Stop Felix here, or its
+            // non-daemon FelixDispatchQueue thread keeps the JVM alive after the aborted startup.
+            shutdown();
             throw new RuntimeException("OSGi bundle loading failed. Aborting startup.", e);
         }
     }

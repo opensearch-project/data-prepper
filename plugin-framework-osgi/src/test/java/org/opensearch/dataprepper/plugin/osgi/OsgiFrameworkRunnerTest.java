@@ -160,6 +160,10 @@ class OsgiFrameworkRunnerTest {
         runner = new OsgiFrameworkRunner(pluginProviderLoader, Optional.of(new CompositeMeterRegistry()));
 
         assertThrows(RuntimeException.class, () -> runner.initialize());
+
+        // Spring does not call @PreDestroy for a bean whose init failed, so a framework left running here
+        // keeps the FelixDispatchQueue thread alive and the JVM never exits after the aborted startup.
+        assertThat(runner.isActive(), is(false));
     }
 
     @Test
