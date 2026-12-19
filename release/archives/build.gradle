@@ -13,6 +13,27 @@ plugins {
 
 import com.mgd.core.gradle.S3Upload
 
+evaluationDependsOn(':data-prepper-plugins')
+
+// Plugins built as OSGi bundles (they apply org.opensearch.dataprepper.plugin) ship in plugins/, not lib/.
+def bundlePluginProjects = project(':data-prepper-plugins').subprojects
+        .findAll { it.plugins.hasPlugin('org.opensearch.dataprepper.plugin') }
+
+configurations {
+    pluginBundles {
+        canBeConsumed = false
+        canBeResolved = true
+    }
+}
+
+dependencies {
+    bundlePluginProjects.each { bundleProject ->
+        pluginBundles(project(bundleProject.path)) {
+            transitive = false
+        }
+    }
+}
+
 subprojects {
     apply plugin: 'de.undercouch.download'
     apply plugin: 'distribution'
@@ -155,6 +176,10 @@ CopySpec archiveToTar() {
             from configurations.runtimeClasspath
             //from allDependencyJarsFromMain(project(path: ':data-prepper-main', configuration: 'allDependencyJars')).runtimeClasspath
             //from project(':data-prepper-main').configurations.allDependencyJars
+            filePermissions { unix(0755) }
+        }
+        into('plugins') {
+            from configurations.pluginBundles
             filePermissions { unix(0755) }
         }
         into('examples') {
