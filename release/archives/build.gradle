@@ -34,6 +34,38 @@ dependencies {
     }
 }
 
+// Fails the release build if lib/ would carry a grpc version other than the catalog's, or a plugin
+// bundle's jar. Either would mean a bundle's dependencies leaked onto the shared classpath.
+tasks.register('verifyLibClasspath') {
+    group = 'verification'
+    description = 'Checks that lib/ keeps the catalog grpc version and contains no OSGi plugin bundle.'
+    def expectedGrpcVersion = libs.versions.grpc.get()
+    def bundleProjectPaths = bundlePluginProjects.collect { it.path } as Set
+    def libArtifacts = configurations.runtimeClasspath.incoming.artifacts
+    inputs.property('expectedGrpcVersion', expectedGrpcVersion)
+    inputs.property('bundleProjectPaths', bundleProjectPaths)
+    inputs.files(libArtifacts.artifactFiles)
+    doLast {
+        def problems = []
+        libArtifacts.artifacts.each { artifact ->
+            def id = artifact.id.componentIdentifier
+            if (id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                    && id.group == 'io.grpc' && id.version != expectedGrpcVersion) {
+                problems << "${id.displayName}: lib/ must use io.grpc ${expectedGrpcVersion}"
+            }
+            if (id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier
+                    && bundleProjectPaths.contains(id.projectPath)) {
+                problems << "${id.projectPath}: an OSGi plugin bundle belongs in plugins/, not lib/"
+            }
+        }
+        if (!problems.isEmpty()) {
+            throw new GradleException("lib/ classpath check failed:\n  " + problems.join("\n  ")
+                    + "\nRun ./gradlew :release:archives:dependencyInsight --configuration runtimeClasspath "
+                    + "--dependency <module> to see which dependency brought it in.")
+        }
+    }
+}
+
 subprojects {
     apply plugin: 'de.undercouch.download'
     apply plugin: 'distribution'
@@ -72,6 +104,13 @@ subprojects {
         def distNameWithJDK = "${distName}WithJDK"
         def downloadJDKTask = "download${architecture}JDK"
         def installTaskName = "install${distName.capitalize()}Dist"
+
+        // Every task that lays out lib/ for this architecture checks it first
+        def libLayoutTasks = ["${distName}DistTar", "${distNameWithJDK}DistTar", installTaskName,
+                              "install${distNameWithJDK.capitalize()}Dist"].collect { it.toString() }
+        tasks.matching { libLayoutTasks.contains(it.name) }.configureEach {
+            dependsOn ':release:archives:verifyLibClasspath'
+        }
 
         //This adds two distributions for each supported architecture e.g. linuxarm64DistTar, linuxarm64WithJDKDistTar
         distributions {
@@ -214,6 +253,7 @@ task uploadArchives {
 
 task buildTar {
     subprojects.each { dependsOn ':release:archives:' + it.name + ':' + it.name + 'Tar' }
+    dependsOn verifyLibClasspath
 }
 
 task buildArchives {
