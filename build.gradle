@@ -79,10 +79,11 @@ subprojects {
     dependencies {
         implementation platform('com.fasterxml.jackson:jackson-bom:2.21.0')
         implementation platform('org.eclipse.jetty:jetty-bom:9.4.53.v20231009')
-        implementation platform('io.micrometer:micrometer-bom:1.10.5')
+        implementation platform('io.micrometer:micrometer-bom:1.18.0')
         implementation libs.guava.core
         implementation libs.slf4j.api
         testImplementation testLibs.bundles.junit
+        testRuntimeOnly testLibs.junit.platform.launcher
         testImplementation testLibs.bundles.mockito
         testImplementation testLibs.hamcrest
         testImplementation testLibs.awaitility
@@ -263,8 +264,8 @@ subprojects {
             languageVersion = JavaLanguageVersion.current()
         }
         testLogging {
-            exceptionFormat "full"
-            showStackTraces false
+            exceptionFormat = 'full'
+            showStackTraces = false
         }
         reports {
             junitXml.required
@@ -297,7 +298,7 @@ configure(coreProjects) {
         reports {
             xml.required
             csv.required
-            html.destination file("${buildDir}/reports/jacocoHtml")
+            html.outputLocation = layout.buildDirectory.dir('reports/jacocoHtml')
         }
     }
     test {
@@ -317,8 +318,8 @@ configure(coreProjects) {
 }
 
 task generateAggregateTestReport(type: TestReport) {
-    destinationDirectory = file("${layout.buildDirectory}/reports/tests")
-    reportOn subprojects*.test
+    destinationDirectory = layout.buildDirectory.dir('reports/tests')
+    testResults.from(subprojects*.test)
 }
 
 licenseReport {

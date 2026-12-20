@@ -55,6 +55,7 @@ import org.opensearch.dataprepper.armeria.authentication.HttpBasicAuthentication
 import org.opensearch.dataprepper.metrics.MetricsTestUtil;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.buffer.Buffer;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.buffer.SizeOverflowException;
 import org.opensearch.dataprepper.model.configuration.PipelineDescription;
 import org.opensearch.dataprepper.model.configuration.PluginModel;
@@ -230,7 +231,7 @@ class OTelTraceSource_HttpServiceTest {
                 .whenComplete((response, throwable) -> assertThat(response.status(), is(HttpStatus.OK)))
                 .join();
 
-        verify(buffer, times(1)).writeBytes(bytesCaptor.capture(), anyString(), anyInt());
+        verify(buffer, times(1)).writeBytes(bytesCaptor.capture(), anyString(), anyInt(), eq(EventType.TRACE));
     }
 
     @Test

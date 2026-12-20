@@ -30,7 +30,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -42,16 +44,24 @@ import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManag
 import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.buffer.SizeOverflowException;
 import org.opensearch.dataprepper.model.configuration.PipelineDescription;
+import org.opensearch.dataprepper.model.codec.ByteDecoder;
 import org.opensearch.dataprepper.model.event.Event;
+import org.opensearch.dataprepper.model.event.JacksonEvent;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.record.Record;
+import org.opensearch.dataprepper.model.source.SourceCompleteness;
+import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 import org.opensearch.dataprepper.plugins.buffer.blockingbuffer.BlockingBuffer;
 import org.opensearch.dataprepper.plugins.buffer.blockingbuffer.BlockingBufferConfig;
 import org.opensearch.dataprepper.plugins.kafka.configuration.KafkaConsumerConfig;
 import org.opensearch.dataprepper.plugins.kafka.configuration.KafkaKeyMode;
 import org.opensearch.dataprepper.plugins.kafka.configuration.TopicConsumerConfig;
+import org.opensearch.dataprepper.plugins.kafka.producer.KafkaCustomProducer;
 import org.opensearch.dataprepper.plugins.kafka.util.KafkaTopicConsumerMetrics;
 import org.opensearch.dataprepper.plugins.kafka.util.MessageFormat;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
 import java.time.Duration;
@@ -62,11 +72,13 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
@@ -81,6 +93,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.Mockito.doAnswer;
@@ -88,6 +101,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.atLeast;
@@ -225,10 +239,14 @@ public class KafkaCustomConsumerTest {
     }
 
     public KafkaCustomConsumer createObjectUnderTest(String schemaType, boolean acknowledgementsEnabled) {
+        return createObjectUnderTest(schemaType, acknowledgementsEnabled, null);
+    }
+
+    public KafkaCustomConsumer createObjectUnderTest(String schemaType, boolean acknowledgementsEnabled, ByteDecoder byteDecoder) {
         when(sourceConfig.getAcknowledgementsEnabled()).thenReturn(acknowledgementsEnabled);
         when(sourceConfig.getAcknowledgementsTimeout()).thenReturn(Duration.ofSeconds(Integer.MAX_VALUE));
         return new KafkaCustomConsumer(kafkaConsumer, shutdownInProgress, buffer, sourceConfig, topicConfig, schemaType,
-                acknowledgementSetManager, null, topicMetrics, pauseConsumePredicate);
+                acknowledgementSetManager, byteDecoder, topicMetrics, pauseConsumePredicate);
     }
 
     private BlockingBuffer<Record<Event>> getBuffer() throws JsonProcessingException {
@@ -261,6 +279,84 @@ public class KafkaCustomConsumerTest {
         when(consumerRecord3.timestamp()).thenReturn(timestamp3);
         when(consumerRecord3.partition()).thenReturn(2);
         assertThat(consumer.getRecordTimeStamp(consumerRecord3, nowMs), equalTo(nowMs));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = EventType.class, names = {"TRACE", "METRIC", "LOG"})
+    public void testBytesConsumeRecords_passes_event_type_from_header_to_decoder(final EventType eventType) throws Exception {
+        String topic = topicConfig.getName();
+        consumerRecords = createBytesRecordsWithEventTypeHeader(topic, eventType);
+        when(kafkaConsumer.poll(any(Duration.class))).thenReturn(consumerRecords);
+        final ByteDecoder byteDecoder = mock(ByteDecoder.class);
+        doAnswer(invocation -> {
+            final EventType decoderEventType = invocation.getArgument(2);
+            final Event event = JacksonEvent.builder()
+                    .withEventType(decoderEventType.toString())
+                    .withData(Map.of(testKey1, testValue1))
+                    .build();
+            final Consumer<Record<Event>> eventConsumer = invocation.getArgument(3);
+            eventConsumer.accept(new Record<>(event));
+            return null;
+        }).when(byteDecoder).parse(any(InputStream.class), any(Instant.class), any(EventType.class), any());
+        consumer = createObjectUnderTest("bytes", false, byteDecoder);
+
+        try {
+            consumer.onPartitionsAssigned(List.of(new TopicPartition(topic, testPartition)));
+            consumer.consumeRecords();
+        } catch (Exception e){}
+
+        verify(byteDecoder).parse(any(InputStream.class), any(Instant.class), eq(eventType), any());
+
+        final Map.Entry<Collection<Record<Event>>, CheckpointState> bufferRecords = buffer.read(1000);
+        ArrayList<Record<Event>> bufferedRecords = new ArrayList<>(bufferRecords.getKey());
+        assertEquals(1, bufferedRecords.size());
+        final Event bufferedEvent = bufferedRecords.get(0).getData();
+        assertThat(bufferedEvent.getMetadata().getEventType(), equalTo(eventType.toString()));
+        assertThat(bufferedEvent.get(testKey1, String.class), equalTo(testValue1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 5})
+    public void consumeRecords_withByteDecoder_recordsNumberOfDecodedEventsPerRecord(final int numberOfEvents) throws Exception {
+        final String topic = topicConfig.getName();
+        consumerRecords = createBytesRecordsWithEventTypeHeader(topic, EventType.LOG);
+        when(kafkaConsumer.poll(any(Duration.class))).thenReturn(consumerRecords);
+        final ByteDecoder byteDecoder = mock(ByteDecoder.class);
+        doAnswer(invocation -> {
+            final Consumer<Record<Event>> eventConsumer = invocation.getArgument(3);
+            for (int i = 0; i < numberOfEvents; i++) {
+                eventConsumer.accept(new Record<>(JacksonEvent.builder()
+                        .withEventType(EventType.LOG.toString())
+                        .withData(Map.of(testKey1, testValue1))
+                        .build()));
+            }
+            return null;
+        }).when(byteDecoder).parse(any(InputStream.class), any(Instant.class), any(EventType.class), any());
+        consumer = createObjectUnderTest("bytes", false, byteDecoder);
+
+        consumer.onPartitionsAssigned(List.of(new TopicPartition(topic, testPartition)));
+        consumer.consumeRecords();
+
+        verify(topicMetrics).recordEventsPerRecord(numberOfEvents);
+    }
+
+    @Test
+    public void consumeRecords_withByteDecoderThatThrows_doesNotRecordEventsPerRecord() throws Exception {
+        final String topic = topicConfig.getName();
+        consumerRecords = createBytesRecordsWithEventTypeHeader(topic, EventType.LOG);
+        when(kafkaConsumer.poll(any(Duration.class))).thenReturn(consumerRecords);
+        final ByteDecoder byteDecoder = mock(ByteDecoder.class);
+        doThrow(new IOException("decode failure")).when(byteDecoder)
+                .parse(any(InputStream.class), any(Instant.class), any(EventType.class), any());
+        consumer = createObjectUnderTest("bytes", false, byteDecoder);
+
+        consumer.onPartitionsAssigned(List.of(new TopicPartition(topic, testPartition)));
+        try {
+            consumer.consumeRecords();
+        } catch (final Exception e) {
+        }
+
+        verify(topicMetrics, never()).recordEventsPerRecord(anyInt());
     }
 
     @ParameterizedTest
@@ -909,6 +1005,16 @@ public class KafkaCustomConsumerTest {
     }
 
 
+    private ConsumerRecords createBytesRecordsWithEventTypeHeader(final String topic, final EventType eventType) {
+        Map<TopicPartition, List<ConsumerRecord>> records = new HashMap<>();
+        RecordHeaders headers = new RecordHeaders();
+        headers.add(KafkaCustomProducer.EVENT_TYPE_HEADER_KEY, eventType.toString().getBytes(StandardCharsets.UTF_8));
+        ConsumerRecord<String, byte[]> record = new ConsumerRecord<>(topic, testPartition, 0L, System.currentTimeMillis(), TimestampType.CREATE_TIME,
+                0L, 0, 0, testKey1, testValue1.getBytes(StandardCharsets.UTF_8), headers);
+        records.put(new TopicPartition(topic, testPartition), List.of(record));
+        return new ConsumerRecords(records);
+    }
+
     private ConsumerRecords createJsonRecords(String topic) throws Exception {
         final ObjectMapper mapper = new ObjectMapper();
         Map<TopicPartition, List<ConsumerRecord>> records = new HashMap<>();
@@ -999,11 +1105,303 @@ public class KafkaCustomConsumerTest {
         verify(kafkaConsumer, atLeastOnce()).resume(any());
     }
 
+    @Test
+    public void consumeRecords_partitionRevokedWhileBufferFull_commitsAfterPartitionIsReassigned() throws Exception {
+        final String topic = topicConfig.getName();
+        final TopicPartition topicPartition = new TopicPartition(topic, testPartition);
+        when(topicConfig.getMaxPollInterval()).thenReturn(Duration.ofMillis(600000));
+        when(sourceConfig.getAcknowledgementsEnabled()).thenReturn(true);
+        when(sourceConfig.getAcknowledgementsTimeout()).thenReturn(Duration.ofSeconds(Integer.MAX_VALUE));
+
+        final int[] writeAttempts = {0};
+        doAnswer((i) -> {
+            if (writeAttempts[0]++ == 0) {
+                throw new TimeoutException();
+            }
+            buffer.writeAll(i.getArgument(0), i.getArgument(1));
+            return null;
+        }).when(mockBuffer).writeAll(any(), anyInt());
+
+        final ConsumerRecords firstBatch = createPlainTextRecords(topic, 0L);
+        final ConsumerRecords batchAfterReassignment = createPlainTextRecords(topic, 100L);
+        final ConsumerRecords<String, Object> emptyRecords = new ConsumerRecords<>(new HashMap<>());
+        final int[] pollCount = {0};
+        doAnswer((i) -> {
+            pollCount[0]++;
+            if (pollCount[0] == 1) {
+                return firstBatch;
+            }
+            if (pollCount[0] == 2) {
+                consumer.onPartitionsRevoked(List.of(topicPartition));
+                return emptyRecords;
+            }
+            return batchAfterReassignment;
+        }).when(kafkaConsumer).poll(any(Duration.class));
+
+        consumer = createObjectUnderTestWithMockBuffer("plaintext");
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        consumer.consumeRecords();
+
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        consumer.consumeRecords();
+
+        releaseAllBufferedEvents();
+        await().atMost(Duration.ofSeconds(5))
+                .until(() -> consumer.getTopicMetrics().getNumberOfPositiveAcknowledgements().count() == 2.0);
+
+        consumer.processAcknowledgedOffsets();
+        final Map<TopicPartition, OffsetAndMetadata> offsetsToCommit = consumer.getOffsetsToCommit();
+        assertEquals(1, offsetsToCommit.size());
+        assertEquals(102L, offsetsToCommit.get(topicPartition).offset());
+    }
+
+    @Test
+    public void consumeRecords_partitionRevokedAndReassignedWhileBufferFull_commitsRecordsReadAfterReassignment() throws Exception {
+        final String topic = topicConfig.getName();
+        final TopicPartition topicPartition = new TopicPartition(topic, testPartition);
+        when(topicConfig.getMaxPollInterval()).thenReturn(Duration.ofMillis(600000));
+        when(sourceConfig.getAcknowledgementsEnabled()).thenReturn(true);
+        when(sourceConfig.getAcknowledgementsTimeout()).thenReturn(Duration.ofSeconds(Integer.MAX_VALUE));
+
+        final int[] writeAttempts = {0};
+        doAnswer((i) -> {
+            if (writeAttempts[0]++ == 0) {
+                throw new TimeoutException();
+            }
+            buffer.writeAll(i.getArgument(0), i.getArgument(1));
+            return null;
+        }).when(mockBuffer).writeAll(any(), anyInt());
+
+        final ConsumerRecords batch = createPlainTextRecords(topic, 0L);
+        final ConsumerRecords<String, Object> emptyRecords = new ConsumerRecords<>(new HashMap<>());
+        final int[] pollCount = {0};
+        doAnswer((i) -> {
+            pollCount[0]++;
+            if (pollCount[0] == 2) {
+                consumer.onPartitionsRevoked(List.of(topicPartition));
+                consumer.onPartitionsAssigned(List.of(topicPartition));
+                return emptyRecords;
+            }
+            return batch;
+        }).when(kafkaConsumer).poll(any(Duration.class));
+
+        consumer = createObjectUnderTestWithMockBuffer("plaintext");
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        consumer.consumeRecords();
+        consumer.consumeRecords();
+
+        releaseAllBufferedEvents();
+        await().atMost(Duration.ofSeconds(5))
+                .until(() -> consumer.getTopicMetrics().getNumberOfPositiveAcknowledgements().count() == 2.0);
+
+        consumer.processAcknowledgedOffsets();
+        final Map<TopicPartition, OffsetAndMetadata> offsetsToCommit = consumer.getOffsetsToCommit();
+        assertEquals(1, offsetsToCommit.size());
+        assertEquals(2L, offsetsToCommit.get(topicPartition).offset());
+    }
+
+    private void releaseAllBufferedEvents() {
+        final Collection<Record<Event>> bufferedRecords = buffer.read(1000).getKey();
+        bufferedRecords.forEach(record -> record.getData().getEventHandle().release(true));
+    }
+
     private static Stream<Arguments> provideExceptionsFromBufferWrite() {
         return Stream.of(
                 Arguments.of(new SizeOverflowException("size overflow")),
                 Arguments.of(new TimeoutException()));
     }
+
+    private static final long RECORD_TIMESTAMP_MILLIS = 1_700_000_000_000L;
+
+    private KafkaCustomConsumer createObjectUnderTestWithCompleteness(final boolean acknowledgementsEnabled,
+                                                                       final SourceCompletenessFactory factory) {
+        when(sourceConfig.getAcknowledgementsEnabled()).thenReturn(acknowledgementsEnabled);
+        when(sourceConfig.getAcknowledgementsTimeout()).thenReturn(Duration.ofSeconds(Integer.MAX_VALUE));
+        when(topicConfig.getMaxPollInterval()).thenReturn(Duration.ofSeconds(30));
+        when(topicConfig.getCommitInterval()).thenReturn(Duration.ofMillis(0));
+        return new KafkaCustomConsumer(kafkaConsumer, shutdownInProgress, buffer, sourceConfig, topicConfig, "plaintext",
+                acknowledgementSetManager, null, topicMetrics, pauseConsumePredicate, null, false, factory);
+    }
+
+    private SourceCompletenessFactory completenessFactoryReturning(final SourceCompleteness completeness) {
+        final SourceCompletenessFactory factory = mock(SourceCompletenessFactory.class);
+        when(factory.create(any(String.class), any(Duration.class))).thenReturn(completeness);
+        return factory;
+    }
+
+    private ConsumerRecords createTimestampedRecords(final String topic, final long startOffset) {
+        final Map<TopicPartition, List<ConsumerRecord>> records = new HashMap<>();
+        final ConsumerRecord<String, String> record1 = new ConsumerRecord<>(topic, testPartition, startOffset,
+                RECORD_TIMESTAMP_MILLIS - 1000, TimestampType.CREATE_TIME, 0L, 0, 0, testKey1, testValue1, new RecordHeaders());
+        final ConsumerRecord<String, String> record2 = new ConsumerRecord<>(topic, testPartition, startOffset + 1,
+                RECORD_TIMESTAMP_MILLIS, TimestampType.CREATE_TIME, 0L, 0, 0, testKey2, testValue2, new RecordHeaders());
+        records.put(new TopicPartition(topic, testPartition), Arrays.asList(record1, record2));
+        return new ConsumerRecords(records);
+    }
+
+    /**
+     * Acknowledges everything in the buffer and waits until the acknowledged offsets are ready to
+     * commit. The ack callback bumps the ack counter before it adds the offsets, so this waits on
+     * the offsets themselves.
+     */
+    private void acknowledgeBufferedRecords() throws Exception {
+        final Map.Entry<Collection<Record<Event>>, CheckpointState> bufferRecords = buffer.read(1000);
+        bufferRecords.getKey().forEach(record -> record.getData().getEventHandle().release(true));
+        await().atMost(Duration.ofSeconds(5)).until(() -> {
+            synchronized (consumer) {
+                consumer.processAcknowledgedOffsets();
+                return !consumer.getOffsetsToCommit().isEmpty();
+            }
+        });
+    }
+
+    @Test
+    public void completeness_is_tracked_per_topic_when_acknowledgements_are_enabled() {
+        final SourceCompletenessFactory factory = completenessFactoryReturning(mock(SourceCompleteness.class));
+
+        consumer = createObjectUnderTestWithCompleteness(true, factory);
+
+        verify(factory).create(TOPIC_NAME, Duration.ofSeconds(30));
+    }
+
+    @Test
+    public void completeness_is_not_tracked_without_acknowledgements() throws Exception {
+        final SourceCompletenessFactory factory = mock(SourceCompletenessFactory.class);
+        final TopicPartition topicPartition = new TopicPartition(TOPIC_NAME, testPartition);
+
+        consumer = createObjectUnderTestWithCompleteness(false, factory);
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        when(kafkaConsumer.poll(any(Duration.class))).thenReturn(createTimestampedRecords(TOPIC_NAME, 100L));
+        consumer.consumeRecords();
+        consumer.commitOffsets(true);
+        consumer.reportCaughtUpPartitions();
+
+        verify(factory, never()).create(any(), any());
+    }
+
+    @Test
+    public void completeness_is_not_tracked_with_auto_commit() throws Exception {
+        when(topicConfig.getAutoCommit()).thenReturn(true);
+        final SourceCompletenessFactory factory = mock(SourceCompletenessFactory.class);
+        final TopicPartition topicPartition = new TopicPartition(TOPIC_NAME, testPartition);
+
+        consumer = createObjectUnderTestWithCompleteness(true, factory);
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        when(kafkaConsumer.poll(any(Duration.class))).thenReturn(createTimestampedRecords(TOPIC_NAME, 100L));
+        consumer.consumeRecords();
+        consumer.reportCaughtUpPartitions();
+
+        verify(factory, never()).create(any(), any());
+    }
+
+    @Test
+    public void unacknowledged_batch_keeps_partition_from_being_marked_caught_up() throws Exception {
+        final SourceCompleteness completeness = mock(SourceCompleteness.class);
+        final TopicPartition topicPartition = new TopicPartition(TOPIC_NAME, testPartition);
+        when(topicMetrics.getPartitionLag(testPartition)).thenReturn(Optional.of(0.0));
+
+        consumer = createObjectUnderTestWithCompleteness(true, completenessFactoryReturning(completeness));
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        when(kafkaConsumer.poll(any(Duration.class))).thenReturn(createTimestampedRecords(TOPIC_NAME, 100L));
+        consumer.consumeRecords();
+
+        // Nothing left to read, but the batch is not acknowledged yet
+        consumer.reportCaughtUpPartitions();
+        consumer.commitOffsets(true);
+        verify(completeness, never()).update(any(), any());
+
+        // Acknowledge, commit, and the partition reports the batch time and then caught up
+        acknowledgeBufferedRecords();
+        consumer.commitOffsets(true);
+        verify(completeness).update(topicPartition, Instant.ofEpochMilli(RECORD_TIMESTAMP_MILLIS));
+
+        final Instant beforeCaughtUp = Instant.now();
+        consumer.reportCaughtUpPartitions();
+        final Instant afterCaughtUp = Instant.now();
+        final ArgumentCaptor<Instant> reportedTimes = ArgumentCaptor.forClass(Instant.class);
+        verify(completeness, times(2)).update(eq(topicPartition), reportedTimes.capture());
+        final Instant caughtUpTime = reportedTimes.getAllValues().get(1);
+        assertFalse(caughtUpTime.isBefore(beforeCaughtUp), "caught-up time must be the current time");
+        assertFalse(caughtUpTime.isAfter(afterCaughtUp), "caught-up time must be the current time");
+    }
+
+    @Test
+    public void successful_commit_reports_completeness_up_to_last_committed_record() throws Exception {
+        final SourceCompleteness completeness = mock(SourceCompleteness.class);
+        final TopicPartition topicPartition = new TopicPartition(TOPIC_NAME, testPartition);
+
+        consumer = createObjectUnderTestWithCompleteness(true, completenessFactoryReturning(completeness));
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        when(kafkaConsumer.poll(any(Duration.class))).thenReturn(createTimestampedRecords(TOPIC_NAME, 100L));
+        consumer.consumeRecords();
+        acknowledgeBufferedRecords();
+        consumer.commitOffsets(true);
+
+        verify(kafkaConsumer).commitSync(anyMap());
+        verify(completeness).update(topicPartition, Instant.ofEpochMilli(RECORD_TIMESTAMP_MILLIS));
+    }
+
+    @ParameterizedTest
+    @MethodSource("commitFailures")
+    public void failed_commitSync_does_not_move_completeness_forward(final RuntimeException failure) throws Exception {
+        final SourceCompleteness completeness = mock(SourceCompleteness.class);
+        final TopicPartition topicPartition = new TopicPartition(TOPIC_NAME, testPartition);
+        when(topicMetrics.getPartitionLag(testPartition)).thenReturn(Optional.of(0.0));
+        doThrow(failure).when(kafkaConsumer).commitSync(anyMap());
+
+        consumer = createObjectUnderTestWithCompleteness(true, completenessFactoryReturning(completeness));
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        when(kafkaConsumer.poll(any(Duration.class))).thenReturn(createTimestampedRecords(TOPIC_NAME, 100L));
+        consumer.consumeRecords();
+        acknowledgeBufferedRecords();
+        consumer.commitOffsets(true);
+
+        verify(kafkaConsumer).commitSync(anyMap());
+        // The uncommitted batch also keeps the partition from being marked caught up
+        consumer.reportCaughtUpPartitions();
+        verify(completeness, never()).update(any(), any());
+    }
+
+    private static Stream<Arguments> commitFailures() {
+        return Stream.of(
+                Arguments.of(new RebalanceInProgressException("Rebalance in progress")),
+                Arguments.of(new RuntimeException("Generic commit failure")));
+    }
+
+    @Test
+    public void reassigned_partition_without_a_lag_reading_is_not_marked_caught_up() throws Exception {
+        final SourceCompleteness completeness = mock(SourceCompleteness.class);
+        final TopicPartition topicPartition = new TopicPartition(TOPIC_NAME, testPartition);
+
+        consumer = createObjectUnderTestWithCompleteness(true, completenessFactoryReturning(completeness));
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        consumer.onPartitionsRevoked(List.of(topicPartition));
+        verify(topicMetrics).clearPartitionLag(testPartition);
+
+        // Reassigned before the first poll has reported lag for it
+        when(topicMetrics.getPartitionLag(testPartition)).thenReturn(Optional.empty());
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        consumer.reportCaughtUpPartitions();
+
+        verify(completeness, never()).update(any(), any());
+    }
+
+    @Test
+    public void revoked_partition_is_released() throws Exception {
+        final SourceCompleteness completeness = mock(SourceCompleteness.class);
+        final TopicPartition topicPartition = new TopicPartition(TOPIC_NAME, testPartition);
+        when(topicMetrics.getPartitionLag(testPartition)).thenReturn(Optional.of(0.0));
+
+        consumer = createObjectUnderTestWithCompleteness(true, completenessFactoryReturning(completeness));
+        consumer.onPartitionsAssigned(List.of(topicPartition));
+        when(kafkaConsumer.poll(any(Duration.class))).thenReturn(createTimestampedRecords(TOPIC_NAME, 100L));
+        consumer.consumeRecords();
+
+        consumer.onPartitionsRevoked(List.of(topicPartition));
+        verify(completeness).release(topicPartition);
+
+        // A revoked partition is no longer reported as caught up
+        consumer.reportCaughtUpPartitions();
+        verify(completeness, never()).update(any(), any());
+    }
 }
-
-

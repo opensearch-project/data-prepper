@@ -39,7 +39,7 @@ if (lastVersion == null) {
     
     tasks.register('validateCompatibility', JapicmpTask) {
         logger.info("Comparing API from ${project.version} to ${lastVersion}")
-        compatibilityChangeExcludes = ['METHOD_ABSTRACT_NOW_DEFAULT', 'METHOD_ADDED_TO_INTERFACE']
+        compatibilityChangeExcludes = ['METHOD_ABSTRACT_NOW_DEFAULT', 'METHOD_ADDED_TO_INTERFACE', 'METHOD_NEW_DEFAULT']
         oldClasspath.from(layout.buildDirectory.file("japicmp-target/${artifactId}-${lastVersion}.jar"))
         newClasspath.from(tasks.named('jar'))
         onlyModified = true

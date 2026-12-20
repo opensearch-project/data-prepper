@@ -6,6 +6,7 @@
 package org.opensearch.dataprepper.plugins.kafka.util;
 
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.Timer;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -37,8 +38,10 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.dataprepper.plugins.kafka.util.KafkaTopicConsumerMetrics.ACTUAL_POLL_INTERVAL;
+import static org.opensearch.dataprepper.plugins.kafka.util.KafkaTopicConsumerMetrics.EVENTS_PER_RECORD;
 
 @ExtendWith(MockitoExtension.class)
 public class KafkaTopicConsumerMetricsTests {
@@ -138,6 +141,18 @@ public class KafkaTopicConsumerMetricsTests {
 
     public KafkaTopicConsumerMetrics createObjectUnderTest() {
         return new KafkaTopicConsumerMetrics(topicName, pluginMetrics, true);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 250})
+    void recordEventsPerRecord_records_value_on_eventsPerRecord_summary(final int numberOfEvents) {
+        final DistributionSummary eventsPerRecordSummary = mock(DistributionSummary.class);
+        when(pluginMetrics.summary("topic." + topicName + "." + EVENTS_PER_RECORD)).thenReturn(eventsPerRecordSummary);
+
+        topicMetrics = createObjectUnderTest();
+        topicMetrics.recordEventsPerRecord(numberOfEvents);
+
+        verify(eventsPerRecordSummary).record(numberOfEvents);
     }
 
     private KafkaTestMetric getMetric(final String name, final double value, Map<String, String> tags) {

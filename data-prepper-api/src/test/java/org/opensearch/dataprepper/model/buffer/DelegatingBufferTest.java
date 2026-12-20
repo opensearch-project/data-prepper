@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.dataprepper.model.CheckpointState;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.record.Record;
 
 import java.time.Duration;
@@ -138,6 +139,16 @@ class DelegatingBufferTest {
         final Exception actualException = assertThrows(Exception.class, () -> objectUnderTest.writeBytes(bytesToWrite, key, timeoutInMillis));
 
         assertThat(actualException, sameInstance(exception));
+    }
+
+    @Test
+    void writeBytes_with_eventType_calls_inner_writeBytes_with_eventType() throws Exception {
+        final byte[] bytesToWrite = new byte[64];
+        random.nextBytes(bytesToWrite);
+        final String key = UUID.randomUUID().toString();
+        createObjectUnderTest().writeBytes(bytesToWrite, key, timeoutInMillis, EventType.TRACE);
+
+        verify(innerBuffer).writeBytes(bytesToWrite, key, timeoutInMillis, EventType.TRACE);
     }
 
     @Test

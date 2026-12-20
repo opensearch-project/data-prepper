@@ -170,7 +170,10 @@ public class KafkaBufferOTelIT {
         when(topicConfig.getAutoCommit()).thenReturn(false);
         when(topicConfig.getAutoOffsetReset()).thenReturn("earliest");
         when(topicConfig.getThreadWaitingTime()).thenReturn(Duration.ofSeconds(1));
+        when(topicConfig.getConnectionsMaxIdle()).thenReturn(null);
         when(kafkaBufferConfig.getTopic()).thenReturn(topicConfig);
+        when(kafkaBufferConfig.getBoundedBufferSize()).thenReturn(KafkaBufferConfig.DEFAULT_BOUNDED_BUFFER_SIZE);
+        when(kafkaBufferConfig.getBoundedBatchSize()).thenReturn(KafkaBufferConfig.DEFAULT_BOUNDED_BATCH_SIZE);
 
         EncryptionConfig encryptionConfig = mock(EncryptionConfig.class);
 

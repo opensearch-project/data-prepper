@@ -247,6 +247,7 @@ public class BulkIngester implements Ingester {
                 PLUGIN_NAME,
                 openSearchSinkConfig.getIndexConfiguration().getQueryOnBulkFailures() ? existingDocumentQueryManager : null,
                 isExternalVersionType(versionType),
+                openSearchSinkConfig.getIndexConfiguration().getDropExistingDocumentsOnCreate(),
                 timeSeriesIndex);
 
         final DataStreamDetector dataStreamDetector = new DataStreamDetector(openSearchClient, indexCache);

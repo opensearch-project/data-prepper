@@ -68,6 +68,7 @@ import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -83,6 +84,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.zip.GZIPOutputStream;
 
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
@@ -518,7 +520,7 @@ class HTTPSourceTest {
     }
 
     @Test
-    public void testHTTPJsonResponse429() throws InterruptedException {
+    public void testHTTPJsonResponse429() {
         // Prepare
         final int testMaxPendingRequests = 1;
         final int testThreadCount = 1;
@@ -560,22 +562,21 @@ class HTTPSourceTest {
         testWebClient.execute(testRequestHeaders, testHttpData).aggregate()
                 .whenComplete((i, ex) -> assertSecureResponseWithStatusCode(i, HttpStatus.TOO_MANY_REQUESTS)).join();
 
-        // Wait until source server timeout a request processing thread
-        Thread.sleep(serverTimeoutInMillis);
-        // New request should timeout instead of being rejected
+        final Measurement requestReceivedCount = MetricsTestUtil.getMeasurementFromList(
+                requestsReceivedMeasurements, Statistic.COUNT);
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(requestReceivedCount.getValue(),
+                equalTo((double) (testMaxPendingRequests + testThreadCount + 1))));
         CompletionException actualException = assertThrows(
                 CompletionException.class, () -> testWebClient.execute(testRequestHeaders, testHttpData).aggregate().join());
         assertThat(actualException.getCause(), instanceOf(ResponseTimeoutException.class));
-        // verify metrics
-        final Measurement requestReceivedCount = MetricsTestUtil.getMeasurementFromList(
-                requestsReceivedMeasurements, Statistic.COUNT);
-        assertEquals(testMaxPendingRequests + testThreadCount + 2, requestReceivedCount.getValue());
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(requestReceivedCount.getValue(),
+                equalTo((double) (testMaxPendingRequests + testThreadCount + 2))));
         final Measurement successRequestsCount = MetricsTestUtil.getMeasurementFromList(
                 successRequestsMeasurements, Statistic.COUNT);
-        assertEquals(1.0, successRequestsCount.getValue());
+        assertThat(successRequestsCount.getValue(), equalTo(1.0));
         final Measurement rejectedRequestsCount = MetricsTestUtil.getMeasurementFromList(
                 rejectedRequestsMeasurements, Statistic.COUNT);
-        assertEquals(1.0, rejectedRequestsCount.getValue());
+        assertThat(rejectedRequestsCount.getValue(), equalTo(1.0));
     }
 
     @Test
@@ -1072,6 +1073,33 @@ class HTTPSourceTest {
         List<Record<Log>> records = new ArrayList<>(result.getKey());
         assertEquals(1, records.size());
         assertNull(records.get(0).getData().getMetadata().getAttribute("headers/x-tenant-id"));
+    }
+
+    @Test
+    public void testHTTPJsonResponse200WithSingleObject() {
+        final String testData = "{\"log\": \"somelog\"}";
+        when(sourceConfig.getAcceptSingleObject()).thenReturn(true);
+        HTTPSourceUnderTest = new HTTPSource(sourceConfig, pluginMetrics, pluginFactory, pipelineDescription);
+        HTTPSourceUnderTest.start(testBuffer);
+
+        WebClient.of().execute(RequestHeaders.builder()
+                        .scheme(SessionProtocol.HTTP)
+                        .authority("127.0.0.1:2021")
+                        .method(HttpMethod.POST)
+                        .path("/log/ingest")
+                        .contentType(MediaType.JSON_UTF_8)
+                        .build(),
+                HttpData.ofUtf8(testData))
+                .aggregate()
+                .whenComplete((i, ex) -> assertSecureResponseWithStatusCode(i, HttpStatus.OK)).join();
+
+        assertFalse(testBuffer.isEmpty());
+
+        final Map.Entry<Collection<Record<Log>>, CheckpointState> result = testBuffer.read(100);
+        List<Record<Log>> records = new ArrayList<>(result.getKey());
+        assertEquals(1, records.size());
+        final Record<Log> record = records.get(0);
+        assertEquals("somelog", record.getData().get("log", String.class));
     }
 
     private void assertCommonFields(Record<Log> record) {

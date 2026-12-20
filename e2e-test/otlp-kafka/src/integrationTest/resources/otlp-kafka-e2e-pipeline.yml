@@ -1,0 +1,49 @@
+# Copyright OpenSearch Contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# The OpenSearch Contributors require contributions made to
+# this file be licensed under the Apache-2.0 license or a
+# compatible open source license.
+
+otlp-kafka-pipeline:
+  source:
+    otlp:
+      ssl: false
+  buffer:
+    kafka:
+      bootstrap_servers: [ "kafka:9092" ]
+      encryption:
+        type: none
+      topics:
+        - name: otlp-e2e-topic
+          group_id: otlp-e2e-group
+          create_topic: true
+  route:
+    - traces: 'getEventType() == "TRACE"'
+    - metrics: 'getEventType() == "METRIC"'
+    - logs: 'getEventType() == "LOG"'
+  sink:
+    - opensearch:
+        hosts: [ "https://node-0.example.com:9200" ]
+        username: "admin"
+        password: "admin"
+        insecure: true
+        index: otlp-kafka-traces
+        flush_timeout: 5000
+        routes: [ traces ]
+    - opensearch:
+        hosts: [ "https://node-0.example.com:9200" ]
+        username: "admin"
+        password: "admin"
+        insecure: true
+        index: otlp-kafka-metrics
+        flush_timeout: 5000
+        routes: [ metrics ]
+    - opensearch:
+        hosts: [ "https://node-0.example.com:9200" ]
+        username: "admin"
+        password: "admin"
+        insecure: true
+        index: otlp-kafka-logs
+        flush_timeout: 5000
+        routes: [ logs ]

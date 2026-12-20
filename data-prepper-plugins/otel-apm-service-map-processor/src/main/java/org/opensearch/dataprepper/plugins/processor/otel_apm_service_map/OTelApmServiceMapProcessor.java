@@ -10,6 +10,8 @@
 
 package org.opensearch.dataprepper.plugins.processor.otel_apm_service_map;
 
+import io.micrometer.core.instrument.DistributionSummary;
+import io.micrometer.core.instrument.Timer;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPlugin;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPluginConstructor;
@@ -28,6 +30,8 @@ import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.trace.Span;
 import com.google.common.primitives.SignedBytes;
 import org.apache.commons.codec.binary.Hex;
+import org.opensearch.dataprepper.plugins.otel.common.EnvironmentSource;
+import org.opensearch.dataprepper.plugins.otel.common.ServicePlatformDetector;
 import org.opensearch.dataprepper.plugins.processor.otel_apm_service_map.model.Node;
 import org.opensearch.dataprepper.plugins.processor.otel_apm_service_map.model.NodeOperationDetail;
 import org.opensearch.dataprepper.plugins.processor.otel_apm_service_map.model.Operation;
@@ -42,6 +46,7 @@ import org.opensearch.dataprepper.plugins.processor.otel_apm_service_map.model.i
 import org.opensearch.dataprepper.plugins.processor.otel_apm_service_map.model.internal.MetricKey;
 import org.opensearch.dataprepper.plugins.processor.otel_apm_service_map.model.internal.MetricAggregationState;
 import org.opensearch.dataprepper.plugins.processor.otel_apm_service_map.utils.ApmServiceMapMetricsUtil;
+import org.opensearch.dataprepper.plugins.processor.otel_apm_service_map.utils.MergingNodeDetailSet;
 import org.opensearch.dataprepper.plugins.processor.state.MapDbProcessorState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,7 +67,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
@@ -82,6 +86,10 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
     private static final String SPANS_DB_COUNT = "spansDbCount";
     static final String DEPENDENCY_CALLS_OVERFLOWED_METRIC = "dependencyCallsOverflowed";
     static final String REMOTE_OPERATION_CALLS_OVERFLOWED_METRIC = "dependencyRemoteOperationCallsOverflowed";
+    // The master evaluates each window alone while every worker waits at the barrier, so these measure that pause.
+    static final String WINDOW_EVALUATION_TIME_METRIC = "windowEvaluationTime";
+    static final String WINDOW_EVALUATION_TRACES_METRIC = "windowEvaluationTraces";
+    static final String WINDOW_EVALUATION_SPANS_METRIC = "windowEvaluationSpans";
 
     private static final Logger LOG = LoggerFactory.getLogger(OTelApmServiceMapProcessor.class);
     private static final String EVENT_TYPE_OTEL_APM_SERVICE_MAP = "SERVICE_MAP";
@@ -110,6 +118,8 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
     private static volatile MapDbProcessorState<Collection<SpanStateData>> previousWindow;
     private static volatile MapDbProcessorState<Collection<SpanStateData>> currentWindow;
     private static volatile MapDbProcessorState<Collection<SpanStateData>> nextWindow;
+    /** Platform keys per service, rotated with the windows; null when platform detection is disabled. */
+    private static volatile ServicePlatformRegistry platformRegistry;
     private static File dbPath;
     private static Clock clock;
 
@@ -120,6 +130,8 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
     private final MetricTimestampGranularity metricTimestampGranularity;
     private final EventFactory eventFactory;
     private final boolean dependencyNodesEnabled;
+    private final EnvironmentSource environmentSource;
+    private final PlatformDetectionConfig platformDetection;
     /** Null when dependency nodes are disabled, so spans skip dependency derivation entirely. */
     private final DependencyNamingPolicy dependencyNamingPolicy;
     private final int maxDependenciesPerService;
@@ -128,6 +140,12 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
     private final Runnable onDependencyCallOverflowed;
     /** Increments the remote-operation overflow counter; a no-op when dependency nodes are disabled. */
     private final Runnable onRemoteOperationCallOverflowed;
+    /** Duration of each window evaluation; the master runs it while all workers wait at the barrier. */
+    private final Timer windowEvaluationTimer;
+    /** Traces in the current window per evaluation. */
+    private final DistributionSummary windowEvaluationTraces;
+    /** Spans in the current window per evaluation. */
+    private final DistributionSummary windowEvaluationSpans;
     /**
      * Per-service dependency cardinality caps. Long-lived so admission is sticky across windows: an admitted
      * dependency keeps its name instead of switching to an overflow name from one window to the next.
@@ -149,7 +167,9 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
                 config.getGroupByAttributes(),
                 config.getMetricTimestampSource(),
                 config.getMetricTimestampGranularity(),
-                config.getDependencyNodes());
+                config.getDependencyNodes(),
+                config.getEnvironmentSource(),
+                config.getPlatformDetection());
     }
 
     OTelApmServiceMapProcessor(final Duration windowDuration,
@@ -208,7 +228,27 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
                                final MetricTimestampSource metricTimestampSource,
                                final MetricTimestampGranularity metricTimestampGranularity,
                                final DependencyNodesConfig dependencyNodesConfig) {
+        this(windowDuration, databasePath, clock, processWorkers, eventFactory, pluginMetrics,
+                groupByAttributes, metricTimestampSource, metricTimestampGranularity, dependencyNodesConfig,
+                EnvironmentSource.PLATFORM_FIRST, new PlatformDetectionConfig());
+    }
+
+    OTelApmServiceMapProcessor(final Duration windowDuration,
+                               final File databasePath,
+                               final Clock clock,
+                               final int processWorkers,
+                               final EventFactory eventFactory,
+                               final PluginMetrics pluginMetrics,
+                               final List<String> groupByAttributes,
+                               final MetricTimestampSource metricTimestampSource,
+                               final MetricTimestampGranularity metricTimestampGranularity,
+                               final DependencyNodesConfig dependencyNodesConfig,
+                               final EnvironmentSource environmentSource,
+                               final PlatformDetectionConfig platformDetectionConfig) {
         super(pluginMetrics);
+
+        this.environmentSource = environmentSource != null ? environmentSource : EnvironmentSource.PLATFORM_FIRST;
+        this.platformDetection = platformDetectionConfig != null ? platformDetectionConfig : new PlatformDetectionConfig();
 
         this.hostId = HostContext.getStableHostId();
         this.groupByAttributes = groupByAttributes != null ? Collections.unmodifiableList(groupByAttributes) : Collections.emptyList();
@@ -234,6 +274,8 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
             currentWindow = new MapDbProcessorState<>(dbPath, getNewDbName(), processWorkers);
             previousWindow = new MapDbProcessorState<>(dbPath, getNewDbName() + "-previous", processWorkers);
             nextWindow = new MapDbProcessorState<>(dbPath, getNewDbName() + "-next", processWorkers);
+            platformRegistry = platformDetection.isEnabled()
+                    ? new ServicePlatformRegistry(platformDetection::maxValuesFor) : null;
 
             allThreadsCyclicBarrier = new CyclicBarrier(processWorkers);
         }
@@ -245,6 +287,9 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
                 ? pluginMetrics.counter(DEPENDENCY_CALLS_OVERFLOWED_METRIC)::increment : () -> { };
         this.onRemoteOperationCallOverflowed = dependencyNodesEnabled
                 ? pluginMetrics.counter(REMOTE_OPERATION_CALLS_OVERFLOWED_METRIC)::increment : () -> { };
+        this.windowEvaluationTimer = pluginMetrics.timer(WINDOW_EVALUATION_TIME_METRIC);
+        this.windowEvaluationTraces = pluginMetrics.summary(WINDOW_EVALUATION_TRACES_METRIC);
+        this.windowEvaluationSpans = pluginMetrics.summary(WINDOW_EVALUATION_SPANS_METRIC);
         this.dependencyLimiter = new DependencyCardinalityLimiter(maxDependenciesPerService,
                 maxRemoteOperationsPerService, onDependencyCallOverflowed, onRemoteOperationCallOverflowed);
     }
@@ -297,6 +342,9 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
         currentWindow.delete();
         if (nextWindow != null) {
             nextWindow.delete();
+        }
+        if (platformRegistry != null) {
+            platformRegistry.clear();
         }
         processorsCreated.set(0);
         allThreadsCyclicBarrier.reset();
@@ -365,7 +413,12 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
                         endTime,
                         groupByAttrs,
                         spanAttributes,
-                        dependencyNamingPolicy);
+                        dependencyNamingPolicy,
+                        environmentSource);
+                if (platformRegistry != null) {
+                    platformRegistry.record(spanStateData.getEnvironment(), serviceName,
+                            ServicePlatformDetector.detect(spanAttributes));
+                }
 
                 Collection<SpanStateData> spansForTrace = batchStateData.computeIfAbsent(Hex.decodeHex(traceId),
                         k -> new HashSet<>());
@@ -443,8 +496,11 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
 
             Collection<Record<Event>> apmEvents = new HashSet<>();
             if (isMasterInstance()) {
-                apmEvents = processCurrentWindowSpans();
-                rotateWindows();
+                apmEvents = windowEvaluationTimer.record(() -> {
+                    final Collection<Record<Event>> windowEvents = processCurrentWindowSpans();
+                    rotateWindows();
+                    return windowEvents;
+                });
             }
 
             allThreadsCyclicBarrier.await();
@@ -477,11 +533,13 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
 
         final Map<MetricKey, MetricAggregationState> sumStateByKey = new HashMap<>();
         final Map<MetricKey, MetricAggregationState> histogramStateByKey = new HashMap<>();
-        final Set<NodeOperationDetail> dedupedNodeDetails = new HashSet<>();
+        final Set<NodeOperationDetail> dedupedNodeDetails = new MergingNodeDetailSet(platformDetection::maxValuesFor);
 
         final Map<String, Collection<SpanStateData>> previousSpansByTraceId = buildSpansByTraceIdMap(previousWindow);
         final Map<String, Collection<SpanStateData>> currentSpansByTraceId = buildSpansByTraceIdMap(currentWindow);
         final Map<String, Collection<SpanStateData>> nextSpansByTraceId = buildSpansByTraceIdMap(nextWindow);
+        windowEvaluationTraces.record(currentSpansByTraceId.size());
+        windowEvaluationSpans.record(currentSpansByTraceId.values().stream().mapToInt(Collection::size).sum());
 
         final Set<String> knownServerServices = dependencyNodesEnabled
                 ? collectServerServiceNames(previousSpansByTraceId, currentSpansByTraceId, nextSpansByTraceId)
@@ -528,6 +586,18 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
         return apmEventsSorted;
     }
 
+
+    /**
+     * Identity keyAttributes of the span's service, plus its platform keys as descriptive values when
+     * platform detection is enabled (they are not identity; see Node.KeyAttributes).
+     */
+    private Node.KeyAttributes serviceKeyAttributes(final SpanStateData span) {
+        final Node.KeyAttributes keyAttributes = new Node.KeyAttributes(span.getEnvironment(), span.getServiceName());
+        if (platformRegistry != null) {
+            platformRegistry.addTo(keyAttributes);
+        }
+        return keyAttributes;
+    }
 
     /**
      * Extract groupByAttributes from a span's resource attributes
@@ -603,7 +673,7 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
     /**
      * Rotate windows for processor state using three-window slot-machine semantics
      */
-    private void rotateWindows() throws InterruptedException {
+    private void rotateWindows() {
         LOG.debug("Rotating APM service map windows at " + clock.instant().toString());
 
         MapDbProcessorState<Collection<SpanStateData>> tempWindow = previousWindow;
@@ -611,6 +681,9 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
         currentWindow = nextWindow;
         nextWindow = tempWindow;
         nextWindow.clear();
+        if (platformRegistry != null) {
+            platformRegistry.rotate();
+        }
 
         previousTimestamp = clock.instant();
         LOG.debug("Done rotating APM service map windows - All metrics cleared for new window");
@@ -641,7 +714,11 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
     }
 
     /**
-     * Build a map of traceId -> spans from a window
+     * Build a map of traceId -> spans from a window.
+     * <p>
+     * Only the master instance evaluates the windows (see {@link #evaluateApmEvents()}), so it must read
+     * every trace in the window. Reading a per-instance key-range segment here would leave the other
+     * workers' segments unevaluated when the processor runs with more than one worker.
      *
      * @param window The window to extract spans from
      * @return Map of traceId to collection of spans
@@ -650,17 +727,11 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
         final Map<String, Collection<SpanStateData>> spansByTraceId = new HashMap<>();
 
         if (window != null && window.getAll() != null && window.size() > 0) {
-            try {
-                window.getIterator(processorsCreated.get(), thisProcessorId).forEachRemaining(entry -> {
-                    final String traceId = Hex.encodeHexString(entry.getKey());
-                    final Collection<SpanStateData> spans = entry.getValue();
-                    if (spans != null && !spans.isEmpty()) {
-                        spansByTraceId.put(traceId, spans);
-                    }
-                });
-            } catch (NoSuchElementException e) {
-                LOG.debug("Window is empty, skipping iteration: {}", e.getMessage());
-            }
+            window.getAll().forEach((traceIdBytes, spans) -> {
+                if (spans != null && !spans.isEmpty()) {
+                    spansByTraceId.put(Hex.encodeHexString(traceIdBytes), spans);
+                }
+            });
         }
 
         return spansByTraceId;
@@ -923,7 +994,7 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
                 if (decoration == null || decoration.getClientDescendants().isEmpty()) {
                     final Node sourceNode = new Node(
                             NODE_TYPE_SERVICE,
-                            new Node.KeyAttributes(serverSpan.getEnvironment(), serverSpan.getServiceName()),
+                            serviceKeyAttributes(serverSpan),
                             serverSpan.getGroupByAttributes()
                     );
 
@@ -992,7 +1063,7 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
                                 final Set<NodeOperationDetail> dedupedNodeDetails) {
         final Node sourceNode = new Node(
                 NODE_TYPE_SERVICE,
-                new Node.KeyAttributes(clientSpan.getEnvironment(), clientSpan.getServiceName()),
+                serviceKeyAttributes(clientSpan),
                 clientSpan.getGroupByAttributes()
         );
 
@@ -1037,7 +1108,7 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
                                    final Set<NodeOperationDetail> dedupedNodeDetails) {
         final Node serviceNode = new Node(
                 NODE_TYPE_SERVICE,
-                new Node.KeyAttributes(messagingSpan.getEnvironment(), messagingSpan.getServiceName()),
+                serviceKeyAttributes(messagingSpan),
                 messagingSpan.getGroupByAttributes()
         );
         final Node brokerNode = new Node(

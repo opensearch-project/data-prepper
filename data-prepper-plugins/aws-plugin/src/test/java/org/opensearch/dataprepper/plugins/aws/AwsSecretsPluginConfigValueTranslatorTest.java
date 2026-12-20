@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.dataprepper.model.plugin.PluginConfigVariable;
+import org.opensearch.dataprepper.plugins.secrets.SecretsSupplier;
 
 import java.util.UUID;
 
@@ -24,6 +25,7 @@ import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.opensearch.dataprepper.plugins.aws.AwsSecretsPluginConfigValueTranslator.AWS_SECRETS_PREFIX;
 
@@ -78,6 +80,19 @@ class AwsSecretsPluginConfigValueTranslatorTest {
         when(secretsSupplier.retrieveValue(eq(testSecretName))).thenReturn(testSecretValue);
         PluginConfigVariable pluginConfigVariable = objectUnderTest.translateToPluginConfigVariable(testSecretName);
         assertThat(pluginConfigVariable.getValue(), equalTo(testSecretValue));
+    }
+
+    @Test
+    void translateToPluginConfigVariable_without_key_refresh_reads_whole_secret() {
+        final String testSecretName = "valid@secret-manager_name";
+        final String refreshedValue = UUID.randomUUID().toString();
+        when(secretsSupplier.retrieveValue(eq(testSecretName))).thenReturn(UUID.randomUUID().toString(), refreshedValue);
+        final PluginConfigVariable pluginConfigVariable = objectUnderTest.translateToPluginConfigVariable(testSecretName);
+
+        pluginConfigVariable.refresh();
+
+        verify(secretsSupplier).refresh(testSecretName);
+        assertThat(pluginConfigVariable.getValue(), equalTo(refreshedValue));
     }
 
     @Test

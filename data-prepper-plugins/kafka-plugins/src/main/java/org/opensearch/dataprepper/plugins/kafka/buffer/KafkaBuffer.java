@@ -22,6 +22,7 @@ import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.buffer.SizeOverflowException;
 import org.opensearch.dataprepper.model.configuration.PluginSetting;
 import org.opensearch.dataprepper.model.event.Event;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.plugins.buffer.blockingbuffer.BlockingBuffer;
 import org.apache.kafka.common.errors.RecordTooLargeException;
@@ -123,9 +124,14 @@ public class KafkaBuffer extends AbstractBuffer<Record<Event>> {
 
     @Override
     public void doWriteBytes(final byte[] bytes, final String key, int timeoutInMillis) throws Exception {
+        doWriteBytes(bytes, key, timeoutInMillis, null);
+    }
+
+    @Override
+    public void doWriteBytes(final byte[] bytes, final String key, int timeoutInMillis, final EventType eventType) throws Exception {
         try {
             setMdc();
-            producer.produceRawData(bytes, key);
+            producer.produceRawData(bytes, key, eventType);
         } catch (final Exception e) {
             LOG.error(e.getMessage(), e);
             if (e.getCause() == null || e instanceof TimeoutException) {
