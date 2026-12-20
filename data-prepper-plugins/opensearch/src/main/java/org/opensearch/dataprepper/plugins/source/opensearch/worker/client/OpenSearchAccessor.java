@@ -5,6 +5,7 @@
 package org.opensearch.dataprepper.plugins.source.opensearch.worker.client;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.linecorp.armeria.client.retry.Backoff;
 import org.opensearch.client.opensearch.OpenSearchClient;
 import org.opensearch.client.opensearch._types.ErrorCause;
 import org.opensearch.client.opensearch._types.FieldSort;
@@ -51,6 +52,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
@@ -72,6 +74,11 @@ public class OpenSearchAccessor implements SearchAccessor, ClusterClientFactory<
     static final String INDEX_NOT_FOUND_EXCEPTION = "index_not_found_exception";
     static final String SCROLL_RESOURCE_LIMIT_EXCEPTION_MESSAGE = "Trying to create too many scroll contexts";
 
+    // Waits 5s, 10s, 20s, staying well under the 1m keep-alive that each PIT search extends
+    static final int SEARCH_MAX_ATTEMPTS = 4;
+    static final Backoff SEARCH_RETRY_BACKOFF = Backoff.exponential(Duration.ofSeconds(5).toMillis(), Duration.ofSeconds(20).toMillis())
+            .withMaxAttempts(SEARCH_MAX_ATTEMPTS);
+
     private static final List<SortOptions> DEFAULT_SORT_OPTIONS = List.of(
             SortOptions.of(sortOptionsBuilder -> sortOptionsBuilder.doc(ScoreSort.of(scoreSort -> scoreSort.order(SortOrder.Asc)))),
             SortOptions.of(sortOptionsBuilder -> sortOptionsBuilder.field(FieldSort.of(fieldSort -> fieldSort.field("_id").order(SortOrder.Asc)))));
@@ -81,12 +88,20 @@ public class OpenSearchAccessor implements SearchAccessor, ClusterClientFactory<
 
     private final PluginComponentRefresher<OpenSearchClient, OpenSearchSourceConfiguration> clientRefresher;
     private final SearchContextType searchContextType;
+    private final Backoff searchRetryBackoff;
 
     public OpenSearchAccessor(final PluginComponentRefresher<OpenSearchClient, OpenSearchSourceConfiguration>
                                       clientRefresher,
                               final SearchContextType searchContextType) {
+        this(clientRefresher, searchContextType, SEARCH_RETRY_BACKOFF);
+    }
+
+    OpenSearchAccessor(final PluginComponentRefresher<OpenSearchClient, OpenSearchSourceConfiguration> clientRefresher,
+                       final SearchContextType searchContextType,
+                       final Backoff searchRetryBackoff) {
         this.clientRefresher = clientRefresher;
         this.searchContextType = searchContextType;
+        this.searchRetryBackoff = searchRetryBackoff;
     }
 
     @Override
@@ -280,8 +295,7 @@ public class OpenSearchAccessor implements SearchAccessor, ClusterClientFactory<
 
     private SearchWithSearchAfterResults searchWithSearchAfter(final SearchRequest searchRequest) {
         try {
-            final SearchResponse<ObjectNode> searchResponse = clientRefresher.get()
-                    .search(searchRequest, ObjectNode.class);
+            final SearchResponse<ObjectNode> searchResponse = searchWithRetries(searchRequest);
 
             final List<Event> documents = getDocumentsFromResponse(searchResponse);
 
@@ -303,6 +317,33 @@ public class OpenSearchAccessor implements SearchAccessor, ClusterClientFactory<
             throw e;
         } catch (final IOException e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * Retries transport errors such as connection resets. A search_after request returns the same page
+     * when re-sent, so retrying is safe. Scroll requests are not retried because the scroll cursor advances.
+     */
+    private SearchResponse<ObjectNode> searchWithRetries(final SearchRequest searchRequest) throws IOException {
+        int attempt = 0;
+        while (true) {
+            attempt++;
+            try {
+                return clientRefresher.get().search(searchRequest, ObjectNode.class);
+            } catch (final IOException e) {
+                final long delayMillis = searchRetryBackoff.nextDelayMillis(attempt);
+                if (delayMillis < 0) {
+                    throw e;
+                }
+                LOG.warn("Search request failed, retrying in {} ms (retry {} of {}): {}",
+                        delayMillis, attempt, SEARCH_MAX_ATTEMPTS - 1, e.getMessage());
+                try {
+                    Thread.sleep(delayMillis);
+                } catch (final InterruptedException interruptedException) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
         }
     }
 

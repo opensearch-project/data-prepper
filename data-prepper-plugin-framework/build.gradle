@@ -25,5 +25,6 @@ dependencies {
     implementation libs.reflections.core
     implementation 'com.fasterxml.jackson.core:jackson-databind'
     implementation 'org.apache.commons:commons-text:1.10.0'
+    implementation 'io.micrometer:micrometer-core'
     testImplementation 'ch.qos.logback:logback-classic:1.5.16'
 }

@@ -12,6 +12,7 @@ import org.opensearch.dataprepper.model.plugin.InvalidPluginDefinitionException;
 import org.opensearch.dataprepper.model.plugin.PluginConfigObservable;
 import org.opensearch.dataprepper.model.plugin.PluginFactory;
 import org.opensearch.dataprepper.model.sink.SinkContext;
+import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.BeanFactory;
 
@@ -49,6 +50,9 @@ class ComponentPluginArgumentsContext implements PluginArgumentsContext {
 
         typedArgumentsSuppliers.put(PluginMetrics.class, () -> PluginMetrics.fromPluginSetting(builder.pluginSetting));
 
+        typedArgumentsSuppliers.put(SourceCompletenessFactory.class,
+                new SourceCompletenessFactorySupplier(builder.pluginSetting, builder.additionalTypeArgumentSuppliers));
+
         if (builder.pipelineDescription != null) {
             typedArgumentsSuppliers.put(PipelineDescription.class, () -> builder.pipelineDescription);
         }
@@ -74,7 +78,9 @@ class ComponentPluginArgumentsContext implements PluginArgumentsContext {
     public Object[] createArguments(final Class<?>[] parameterTypes, final Object ... args) {
         final Map<Class<?>, Supplier<Object>> optionalArgumentsSuppliers = new HashMap<>();
         for (final Object arg: args) {
-            if (Objects.nonNull(arg)) {
+            if (arg instanceof TypedNull) {
+                optionalArgumentsSuppliers.put(((TypedNull) arg).getType(), () -> null);
+            } else if (Objects.nonNull(arg)) {
                 optionalArgumentsSuppliers.put(arg.getClass(), () -> arg);
                 for (final Class<?> interfaceClass: arg.getClass().getInterfaces()) {
                     optionalArgumentsSuppliers.put(interfaceClass, () -> arg);

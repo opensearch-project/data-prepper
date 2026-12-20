@@ -19,7 +19,9 @@ import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.exceptions.RequestCancelledException;
 import org.opensearch.dataprepper.logging.DataPrepperMarkers;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
+import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
 import org.opensearch.dataprepper.model.buffer.Buffer;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.trace.Span;
 import org.opensearch.dataprepper.plugins.otel.codec.OTelProtoCodec;
@@ -30,6 +32,8 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
 public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase {
@@ -47,6 +51,8 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
     private final int bufferWriteTimeoutInMillis;
     private final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder;
     private final Buffer<Record<Object>> buffer;
+    private final CircuitBreaker circuitBreaker;
+    private final boolean splitExportRequestByTraceId;
 
     private final Counter requestsReceivedCounter;
     private final Counter successRequestsCounter;
@@ -57,10 +63,23 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
     public OTelTraceGrpcService(int bufferWriteTimeoutInMillis,
                                 final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder,
                                 final Buffer<Record<Object>> buffer,
+                                final CircuitBreaker circuitBreaker,
                                 final PluginMetrics pluginMetrics,
                                 final String metricsPrefix) {
+        this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, circuitBreaker, pluginMetrics, metricsPrefix, true);
+    }
+
+    public OTelTraceGrpcService(int bufferWriteTimeoutInMillis,
+                                final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder,
+                                final Buffer<Record<Object>> buffer,
+                                final CircuitBreaker circuitBreaker,
+                                final PluginMetrics pluginMetrics,
+                                final String metricsPrefix,
+                                final boolean splitExportRequestByTraceId) {
         this.bufferWriteTimeoutInMillis = bufferWriteTimeoutInMillis;
         this.buffer = buffer;
+        this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
+        this.splitExportRequestByTraceId = splitExportRequestByTraceId;
 
         if (metricsPrefix != null) {
             requestsReceivedCounter = pluginMetrics.counter(REQUESTS_RECEIVED, metricsPrefix);
@@ -95,6 +114,10 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
     }
 
     private void processRequest(final ExportTraceServiceRequest request, final StreamObserver<ExportTraceServiceResponse> responseObserver) {
+        if (circuitBreaker.isOpen()) {
+            throw new BufferWriteException("Circuit breaker is open.", new TimeoutException("Circuit breaker is open."));
+        }
+
         final Collection<Span> spans;
 
         try {
@@ -106,9 +129,13 @@ public class OTelTraceGrpcService extends TraceServiceGrpc.TraceServiceImplBase 
 
         try {
             if (buffer.isByteBuffer()) {
-                Map<String, ExportTraceServiceRequest> requestsMap = oTelProtoDecoder.splitExportTraceServiceRequestByTraceId(request);
-                for (Map.Entry<String, ExportTraceServiceRequest> entry: requestsMap.entrySet()) {
-                    buffer.writeBytes(entry.getValue().toByteArray(), entry.getKey(), bufferWriteTimeoutInMillis);
+                if (splitExportRequestByTraceId) {
+                    Map<String, ExportTraceServiceRequest> requestsMap = oTelProtoDecoder.splitExportTraceServiceRequestByTraceId(request);
+                    for (Map.Entry<String, ExportTraceServiceRequest> entry: requestsMap.entrySet()) {
+                        buffer.writeBytes(entry.getValue().toByteArray(), entry.getKey(), bufferWriteTimeoutInMillis, EventType.TRACE);
+                    }
+                } else {
+                    buffer.writeBytes(request.toByteArray(), null, bufferWriteTimeoutInMillis, EventType.TRACE);
                 }
             } else {
                 final List<Record<Object>> records = spans.stream().map(span -> new Record<Object>(span)).collect(Collectors.toList());

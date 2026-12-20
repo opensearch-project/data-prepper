@@ -10,6 +10,7 @@
 package org.opensearch.dataprepper.model.buffer;
 
 import org.opensearch.dataprepper.model.CheckpointState;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.plugin.PluginComponentType;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.pipeline.HeadlessPipeline;
@@ -58,6 +59,23 @@ public interface Buffer<T extends Record<?>> {
      */
     default void writeBytes(final byte[] bytes, final String key, int timeoutInMillis) throws Exception {
         throw new UnsupportedOperationException("This buffer type does not support bytes.");
+    }
+
+    /**
+     * Atomically writes bytes into the buffer along with the type of event the bytes represent.
+     * Buffer implementations which persist bytes may retain the event type so that it is
+     * available when the bytes are read back and decoded.
+     *
+     * @param bytes the bytes to be written to the buffer
+     * @param key   key to use when writing to the buffer
+     * @param timeoutInMillis how long to wait before giving up
+     * @param eventType the type of event the bytes represent, or null if unknown
+     * @throws TimeoutException Unable to write to the buffer within the timeout
+     * @throws SizeOverflowException The number of records exceeds the total capacity of the buffer. This cannot be retried.
+     * @throws RuntimeException Other exceptions
+     */
+    default void writeBytes(final byte[] bytes, final String key, int timeoutInMillis, final EventType eventType) throws Exception {
+        writeBytes(bytes, key, timeoutInMillis);
     }
 
     /**

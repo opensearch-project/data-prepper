@@ -1,6 +1,7 @@
 ssl: false
 source_coordination:
   partition_prefix: "some-prefix"
+  lease_timeout: "PT5M"
   store:
     dynamodb:
       table_name: "Test"

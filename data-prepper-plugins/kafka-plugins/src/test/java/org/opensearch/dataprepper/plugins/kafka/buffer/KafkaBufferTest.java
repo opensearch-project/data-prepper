@@ -26,6 +26,7 @@ import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManag
 import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
 import org.opensearch.dataprepper.model.configuration.PluginSetting;
 import org.opensearch.dataprepper.model.event.Event;
+import org.opensearch.dataprepper.model.event.EventType;
 import org.opensearch.dataprepper.model.event.JacksonEvent;
 import org.opensearch.dataprepper.model.plugin.PluginFactory;
 import org.opensearch.dataprepper.model.record.Record;
@@ -228,6 +229,26 @@ class KafkaBufferTest {
         kafkaBuffer.doRead(10000);
         verify(producer).produceRecords(record);
         verify(blockingBuffer).read(anyInt());
+    }
+
+    @Test
+    void test_kafkaBuffer_doWriteBytes_calls_produceRawData_without_eventType() throws Exception {
+        kafkaBuffer = createObjectUnderTest();
+
+        final byte[] bytes = UUID.randomUUID().toString().getBytes();
+        final String key = UUID.randomUUID().toString();
+        kafkaBuffer.doWriteBytes(bytes, key, 10000);
+        verify(producer).produceRawData(bytes, key, null);
+    }
+
+    @Test
+    void test_kafkaBuffer_doWriteBytes_with_eventType_calls_produceRawData_with_eventType() throws Exception {
+        kafkaBuffer = createObjectUnderTest();
+
+        final byte[] bytes = UUID.randomUUID().toString().getBytes();
+        final String key = UUID.randomUUID().toString();
+        kafkaBuffer.doWriteBytes(bytes, key, 10000, EventType.TRACE);
+        verify(producer).produceRawData(bytes, key, EventType.TRACE);
     }
 
     @Test

@@ -6,6 +6,7 @@
 package org.opensearch.dataprepper.plugins.kafka.util;
 
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.Timer;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
@@ -18,6 +19,7 @@ import org.slf4j.LoggerFactory;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.Set;
@@ -45,6 +47,7 @@ public class KafkaTopicConsumerMetrics {
     static final String NUMBER_OF_PARTITIONS_REVOKED = "numberOfPartitionsRevoked";
     static final String RECORDS_LAG_PER_PARTITION = "recordsLagPerPartition";
     static final String RECORDS_PROCESSING_LATENCY = "recordsProcessingLatency";
+    static final String EVENTS_PER_RECORD = "eventsPerRecord";
     // kafka-clients metric key; stored raw, inverted at read time (see update()).
     private static final String ASSIGNED_PARTITIONS = "assigned-partitions";
 
@@ -69,6 +72,7 @@ public class KafkaTopicConsumerMetrics {
     private final Counter numberOfRebalances;
     private final Counter numberOfPartitionsRevoked;
     private final Timer recordsProcessingLatency;
+    private final DistributionSummary eventsPerRecord;
     private final int configuredWorkers;
 
     private final Map<String, Double> perPartitionLag = new ConcurrentHashMap<>();
@@ -104,6 +108,7 @@ public class KafkaTopicConsumerMetrics {
         this.numberOfRebalances = pluginMetrics.counter(getTopicMetricName(NUMBER_OF_REBALANCES, topicNameInMetrics));
         this.numberOfPartitionsRevoked = pluginMetrics.counter(getTopicMetricName(NUMBER_OF_PARTITIONS_REVOKED, topicNameInMetrics));
         this.recordsProcessingLatency = pluginMetrics.timer(getTopicMetricName(RECORDS_PROCESSING_LATENCY, topicNameInMetrics));
+        this.eventsPerRecord = pluginMetrics.summary(getTopicMetricName(EVENTS_PER_RECORD, topicNameInMetrics));
         registerScalingGauges(topicNameInMetrics);
         lastPollTime = Instant.now();
     }
@@ -250,14 +255,33 @@ public class KafkaTopicConsumerMetrics {
         recordsProcessingLatency.record(durationMillis, TimeUnit.MILLISECONDS);
     }
 
+    /**
+     * Records how many events a single Kafka record decoded into.
+     * @param numberOfEvents the number of events decoded from one Kafka record
+     */
+    public void recordEventsPerRecord(final int numberOfEvents) {
+        eventsPerRecord.record(numberOfEvents);
+    }
+
     // Drop a closed consumer's entries so they stop skewing the aggregate gauges.
     public void deregister(final KafkaConsumer consumer) {
         metricValues.remove(consumer);
     }
 
-    // Zero (not remove) a revoked partition's lag: the gauge meter stays registered, only the value resets.
+    // Remove a revoked partition's lag. The gauge meter stays registered and reads 0 for a missing entry,
+    // while getPartitionLag returns empty until the next poll reports a real value for the partition.
     public void clearPartitionLag(final int partition) {
-        perPartitionLag.put(String.valueOf(partition), 0.0);
+        perPartitionLag.remove(String.valueOf(partition));
+    }
+
+    /**
+     * Gets the current lag for the specified partition.
+     * @param partition the partition number
+     * @return Optional containing the lag value, or empty if not tracked
+     */
+    public Optional<Double> getPartitionLag(final int partition) {
+        final Double lag = perPartitionLag.get(String.valueOf(partition));
+        return Optional.ofNullable(lag);
     }
 
     public void recordTimeBetweenPolls() {

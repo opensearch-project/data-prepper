@@ -11,6 +11,8 @@ package org.opensearch.dataprepper.plugins.aws;
 
 import org.opensearch.dataprepper.model.plugin.PluginConfigValueTranslator;
 import org.opensearch.dataprepper.model.plugin.PluginConfigVariable;
+import org.opensearch.dataprepper.plugins.secrets.SecretsSupplier;
+import org.opensearch.dataprepper.plugins.secrets.SecretsPluginConfigVariable;
 
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -61,6 +63,6 @@ public class AwsSecretsPluginConfigValueTranslator implements PluginConfigValueT
         final String secretKey = matcher.group(SECRET_KEY_GROUP);
         final Object secretValue = secretKey != null ? secretsSupplier.retrieveValue(secretId, secretKey) :
                 secretsSupplier.retrieveValue(secretId);
-        return new AwsPluginConfigVariable(secretsSupplier, secretId, secretKey, secretValue);
+        return new SecretsPluginConfigVariable(secretsSupplier, secretId, secretKey, secretValue);
     }
 }

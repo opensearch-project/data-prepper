@@ -88,6 +88,7 @@ public class IndexConfiguration {
     public static final String AWS_OPTION = "aws";
     public static final String DOCUMENT_ROOT_KEY = "document_root_key";
     public static final String DOCUMENT_VERSION_EXPRESSION = "document_version";
+    public static final String DROP_EXISTING_DOCUMENTS_ON_CREATE = "drop_existing_documents_on_create";
 
     private IndexType indexType;
     private TemplateType templateType;
@@ -130,6 +131,8 @@ public class IndexConfiguration {
     private final boolean queryOnBulkFailures;
 
     private final Integer queryAsyncDocumentLimit;
+
+    private final boolean dropExistingDocumentsOnCreate;
 
     private static final String S3_PREFIX = "s3://";
 
@@ -203,6 +206,7 @@ public class IndexConfiguration {
         this.queryActionOnFound = builder.actionOnFound;
         this.queryDuration = builder.queryDuration;
         this.queryAsyncDocumentLimit = builder.queryAsyncLimit;
+        this.dropExistingDocumentsOnCreate = builder.dropExistingDocumentsOnCreate;
     }
 
     private void determineIndexType(Builder builder) {
@@ -258,6 +262,19 @@ public class IndexConfiguration {
                         DISTRIBUTION_VERSION, DistributionVersion.ES6.getVersion()));
             }
             templateType = TemplateType.INDEX_TEMPLATE;
+        } else if (indexType == IndexType.GENAI_EVALUATION_PLAIN) {
+            // The evaluation template is composed from component templates, which V1 templates cannot do.
+            if (DistributionVersion.ES6.equals(builder.distributionVersion)) {
+                throw new InvalidPluginConfigurationException(String.format(
+                        "%s %s is not supported with %s %s", INDEX_TYPE, indexType.getValue(),
+                        DISTRIBUTION_VERSION, DistributionVersion.ES6.getVersion()));
+            }
+            if (builder.templateType == TemplateType.V1) {
+                throw new InvalidPluginConfigurationException(String.format(
+                        "%s %s requires %s %s; %s is not supported", INDEX_TYPE, indexType.getValue(),
+                        TEMPLATE_TYPE, TemplateType.INDEX_TEMPLATE.getTypeName(), TemplateType.V1.getTypeName()));
+            }
+            templateType = TemplateType.INDEX_TEMPLATE;
         } else if (builder.serverless) {
             templateType = TemplateType.INDEX_TEMPLATE;
         } else {
@@ -271,12 +288,20 @@ public class IndexConfiguration {
     }
 
     public static IndexConfiguration readIndexConfig(final OpenSearchSinkConfig openSearchSinkConfig, final ExpressionEvaluator expressionEvaluator) {
+        return readIndexConfig(openSearchSinkConfig, expressionEvaluator, null);
+    }
+
+    /**
+     * @param indexTypeOverride The index type to use instead of the configured index_type, or null to use the configured one
+     */
+    public static IndexConfiguration readIndexConfig(final OpenSearchSinkConfig openSearchSinkConfig, final ExpressionEvaluator expressionEvaluator,
+                                                     final IndexType indexTypeOverride) {
         IndexConfiguration.Builder builder = new IndexConfiguration.Builder();
         final String indexAlias = openSearchSinkConfig.getIndexAlias();
         if (indexAlias != null) {
             builder = builder.withIndexAlias(indexAlias);
         }
-        final String indexType = openSearchSinkConfig.getIndexType();
+        final String indexType = indexTypeOverride != null ? indexTypeOverride.getValue() : openSearchSinkConfig.getIndexType();
         if (indexType != null) {
             builder = builder.withIndexType(indexType);
         }
@@ -342,7 +367,8 @@ public class IndexConfiguration {
                 .withNormalizeIndex(openSearchSinkConfig.isNormalizeIndex())
                 .withIsmPolicyFile(openSearchSinkConfig.getIsmPolicyFile())
                 .withDocumentRootKey(openSearchSinkConfig.getDocumentRootKey())
-                .withDistributionVersion(openSearchSinkConfig.getDistributionVersion());
+                .withDistributionVersion(openSearchSinkConfig.getDistributionVersion())
+                .withDropExistingDocumentsOnCreate(openSearchSinkConfig.isDropExistingDocumentsOnCreate());
 
         final AwsAuthenticationConfiguration awsConfig = openSearchSinkConfig.getAwsAuthenticationOptions();
         if (awsConfig != null && awsConfig.getSemanticEnrichmentConfig() != null) {
@@ -517,6 +543,10 @@ public class IndexConfiguration {
 
     public Integer getQueryAsyncDocumentLimit() {return queryAsyncDocumentLimit; }
 
+    public boolean getDropExistingDocumentsOnCreate() {
+        return dropExistingDocumentsOnCreate;
+    }
+
     /**
      * This method is used in the creation of IndexConfiguration object. It takes in the template file path
      * or index type and returns the index template read from the file or specific to index type or returns an
@@ -545,6 +575,8 @@ public class IndexConfiguration {
                 templateURL = loadExistingTemplate(templateType, IndexConstants.LOGS_DEFAULT_TEMPLATE_FILE);
             } else if (indexType.equals(IndexType.LOG_ANALYTICS_PLAIN)) {
                 templateURL = loadExistingTemplate(templateType, IndexConstants.LOGS_STANDARD_TEMPLATE_FILE);
+            } else if (indexType.equals(IndexType.GENAI_EVALUATION_PLAIN)) {
+                templateURL = loadExistingTemplate(templateType, IndexConstants.GENAI_EVALUATION_TEMPLATE_FILE);
             } else if (indexType.equals(IndexType.METRIC_ANALYTICS)) {
                 templateURL = loadExistingTemplate(templateType, IndexConstants.METRICS_DEFAULT_TEMPLATE_FILE);
             } else if (indexType.equals(IndexType.METRIC_ANALYTICS_PLAIN)) {
@@ -576,20 +608,34 @@ public class IndexConfiguration {
 
     @SuppressWarnings("unchecked")
     private Map<String, Map<String, Object>> readManagedComponentTemplates(final IndexType indexType) {
-        if (indexType != IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2) {
+        final Map<String, Map<String, Object>> componentTemplates = new LinkedHashMap<>();
+        if (indexType == IndexType.TRACE_ANALYTICS_RAW_PLAIN_V2) {
+            // Reuse the plain span template's mappings so they are defined in one file only.
+            componentTemplates.put(IndexConstants.OTEL_APM_SPAN_PLAIN_COMPONENT_TEMPLATE,
+                    readComponentTemplateFromIndexTemplate(IndexConstants.RAW_STANDARD_TEMPLATE_FILE));
+            componentTemplates.put(IndexConstants.OTEL_APM_SPAN_NESTED_KEYWORD_COMPONENT_TEMPLATE,
+                    readResourceTemplate(TemplateType.INDEX_TEMPLATE, IndexConstants.OTEL_APM_SPAN_NESTED_KEYWORD_COMPONENT_TEMPLATE_FILE));
+        } else if (indexType == IndexType.GENAI_EVALUATION_PLAIN) {
+            // Reuse the plain logs template's mappings; the fields component holds only the evaluation fields.
+            componentTemplates.put(IndexConstants.GENAI_EVALUATION_LOGS_PLAIN_COMPONENT_TEMPLATE,
+                    readComponentTemplateFromIndexTemplate(IndexConstants.LOGS_STANDARD_TEMPLATE_FILE));
+            componentTemplates.put(IndexConstants.GENAI_EVALUATION_FIELDS_COMPONENT_TEMPLATE,
+                    readResourceTemplate(TemplateType.INDEX_TEMPLATE, IndexConstants.GENAI_EVALUATION_FIELDS_COMPONENT_TEMPLATE_FILE));
+        } else {
             return Collections.emptyMap();
         }
-        // Reuse the plain span template's mappings so they are defined in one file only.
-        final Map<String, Object> plainTemplate = readResourceTemplate(TemplateType.INDEX_TEMPLATE, IndexConstants.RAW_STANDARD_TEMPLATE_FILE);
-        final Map<String, Object> plainComponentTemplate = new HashMap<>();
-        plainComponentTemplate.put(VERSION, plainTemplate.get(VERSION));
-        plainComponentTemplate.put(TEMPLATE, plainTemplate.get(TEMPLATE));
-
-        final Map<String, Map<String, Object>> componentTemplates = new LinkedHashMap<>();
-        componentTemplates.put(IndexConstants.OTEL_APM_SPAN_PLAIN_COMPONENT_TEMPLATE, plainComponentTemplate);
-        componentTemplates.put(IndexConstants.OTEL_APM_SPAN_NESTED_KEYWORD_COMPONENT_TEMPLATE,
-                readResourceTemplate(TemplateType.INDEX_TEMPLATE, IndexConstants.OTEL_APM_SPAN_NESTED_KEYWORD_COMPONENT_TEMPLATE_FILE));
         return Collections.unmodifiableMap(componentTemplates);
+    }
+
+    /**
+     * Wraps the {@code template} block and {@code version} of a built-in composable index template as a component template.
+     */
+    private Map<String, Object> readComponentTemplateFromIndexTemplate(final String indexTemplateFile) {
+        final Map<String, Object> indexTemplate = readResourceTemplate(TemplateType.INDEX_TEMPLATE, indexTemplateFile);
+        final Map<String, Object> componentTemplate = new HashMap<>();
+        componentTemplate.put(VERSION, indexTemplate.get(VERSION));
+        componentTemplate.put(TEMPLATE, indexTemplate.get(TEMPLATE));
+        return componentTemplate;
     }
 
     private Map<String, Object> readResourceTemplate(final TemplateType templateType, final String templateFile) {
@@ -656,6 +702,7 @@ public class IndexConfiguration {
         private SemanticEnrichmentConfig semanticEnrichmentConfig;
         private Integer queryAsyncLimit;
         private String semanticEnrichmentResourceName;
+        private boolean dropExistingDocumentsOnCreate;
 
         public Builder withIndexAlias(final String indexAlias) {
             checkArgument(indexAlias != null, "indexAlias cannot be null.");
@@ -911,6 +958,11 @@ public class IndexConfiguration {
 
         public Builder withSemanticEnrichmentResourceName(final String resourceName) {
             this.semanticEnrichmentResourceName = resourceName;
+            return this;
+        }
+
+        public Builder withDropExistingDocumentsOnCreate(final boolean dropExistingDocumentsOnCreate) {
+            this.dropExistingDocumentsOnCreate = dropExistingDocumentsOnCreate;
             return this;
         }
 

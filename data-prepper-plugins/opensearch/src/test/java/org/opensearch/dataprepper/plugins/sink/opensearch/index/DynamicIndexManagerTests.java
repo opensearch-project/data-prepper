@@ -168,6 +168,29 @@ public class DynamicIndexManagerTests {
     }
 
     @Test
+    public void getIndexName_withMoreThanThirtyTwoDynamicIndexes_createsEachIndexManagerOnce() throws IOException {
+        final int indexCount = 100;
+        final String configuredIndexAlias = openSearchSinkConfiguration.getIndexConfiguration().getIndexAlias();
+        innerIndexManager = mock(IndexManager.class);
+        when(mockIndexManagerFactory.getIndexManager(
+                eq(IndexType.CUSTOM), eq(openSearchClient), eq(restHighLevelClient), eq(openSearchSinkConfiguration), eq(templateStrategy), anyString()))
+                .thenReturn(innerIndexManager);
+        when(innerIndexManager.getIndexName(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < indexCount; i++) {
+                final JacksonEvent event = JacksonEvent.builder().withEventType(EVENT_TYPE).withData(Map.of(ID, DYNAMIC + i)).build();
+                final String expectedIndexAlias = INDEX_ALIAS.replace("${" + ID + "}", DYNAMIC + i);
+                assertThat(dynamicIndexManager.getIndexName(event.formatString(configuredIndexAlias)), equalTo(expectedIndexAlias));
+            }
+        }
+
+        verify(mockIndexManagerFactory, times(indexCount)).getIndexManager(
+                eq(IndexType.CUSTOM), eq(openSearchClient), eq(restHighLevelClient), eq(openSearchSinkConfiguration), eq(templateStrategy), anyString());
+        verify(innerIndexManager, times(indexCount)).setupIndex();
+    }
+
+    @Test
     public void missingDynamicIndexTest() throws IOException {
         when(indexConfiguration.getIndexAlias()).thenReturn(INDEX_ALIAS);
         when(clusterSettingsParser.getStringValueClusterSetting(any(GetClusterSettingsResponse.class), eq(IndexConstants.ISM_ENABLED_SETTING)))
