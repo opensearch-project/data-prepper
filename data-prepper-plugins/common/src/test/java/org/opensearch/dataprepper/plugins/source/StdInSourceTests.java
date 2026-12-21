@@ -30,6 +30,7 @@ import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -75,32 +76,25 @@ class StdInSourceTests {
 
     @Test
     void testStdInSourceCreationWithNullPipelineName() {
-        try {
-            new StdInSource(TEST_WRITE_TIMEOUT, null);
-        } catch (NullPointerException ex) {
-            assertThat(ex.getMessage(), is(equalTo("Pipeline name cannot be null")));
-        }
+        final NullPointerException ex = assertThrows(NullPointerException.class,
+                () -> new StdInSource(TEST_WRITE_TIMEOUT, null));
+        assertThat(ex.getMessage(), is(equalTo("Pipeline name cannot be null")));
     }
 
     @Test
     void testStdInSourceCreationWithNullPluginSetting() {
         PipelineDescription pipelineDescription = mock(PipelineDescription.class);
-        try {
-            new StdInSource(null, pipelineDescription);
-        } catch (NullPointerException ex) {
-            assertThat(ex.getMessage(), is(equalTo("StdInSourceConfig cannot be null")));
-        }
+        final NullPointerException ex = assertThrows(NullPointerException.class,
+                () -> new StdInSource(null, pipelineDescription));
+        assertThat(ex.getMessage(), is(equalTo("StdInSourceConfig cannot be null")));
     }
 
     @Test
     void testStdInSourceWithNullBuffer() {
         final StdInSource stdInSource = new StdInSource(TEST_WRITE_TIMEOUT, TEST_PIPELINE_NAME);
-        try {
-            stdInSource.start(null);
-        } catch (NullPointerException ex) {
-            assertThat(ex.getMessage(), is(equalTo(format("Pipeline [%s] - buffer cannot be null for source to start",
-                    TEST_PIPELINE_NAME))));
-        }
+        final NullPointerException ex = assertThrows(NullPointerException.class, () -> stdInSource.start(null));
+        assertThat(ex.getMessage(), is(equalTo(format("Pipeline [%s] - buffer cannot be null for source to start",
+                TEST_PIPELINE_NAME))));
     }
 
     @Test
