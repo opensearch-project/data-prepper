@@ -148,7 +148,7 @@ public class LogicalReplicationEventProcessor {
         streamCheckpointManager = new StreamCheckpointManager(
                 streamCheckpointer, sourceConfig.isAcknowledgmentsEnabled(),
                 acknowledgementSetManager, this::stopClient, sourceConfig.getStreamAcknowledgmentTimeout(),
-                sourceConfig.getEngine(), pluginMetrics);
+                sourceConfig.getEngine(), pluginMetrics, logicalReplicationClient);
         streamCheckpointManager.start();
 
         this.pluginSetting = pluginSetting;
@@ -313,7 +313,14 @@ public class LogicalReplicationEventProcessor {
 
         final long recordCount = pipelineEvents.size();
         if (recordCount == 0) {
-            LOG.debug("No records found in current batch. Skipping.");
+            // Empty transaction (no rows for published tables). Advance the checkpoint
+            // so PostgreSQL can release WAL. On PG 14 and earlier, pgoutput sends
+            // BEGIN/COMMIT for transactions that don't touch published tables.
+            if (sourceConfig.isAcknowledgmentsEnabled()) {
+                streamCheckpointManager.savePositiveChangeEventStatus(LogSequenceNumber.valueOf(currentLsn));
+            } else {
+                streamCheckpointManager.saveChangeEventsStatus(LogSequenceNumber.valueOf(currentLsn), 0);
+            }
             return;
         }
 

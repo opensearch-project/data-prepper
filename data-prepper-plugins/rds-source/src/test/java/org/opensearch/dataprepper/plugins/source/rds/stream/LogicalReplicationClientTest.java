@@ -35,12 +35,15 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
 import static org.opensearch.dataprepper.plugins.source.rds.stream.LogicalReplicationClient.AUTHENTICATION_FAILED;
 import static org.opensearch.dataprepper.plugins.source.rds.stream.LogicalReplicationClient.CONNECTION_REFUSED;
 import static org.opensearch.dataprepper.plugins.source.rds.stream.LogicalReplicationClient.PERMISSION_DENIED;
@@ -114,7 +117,6 @@ class LogicalReplicationClientTest {
         when(logicalStreamBuilder.withSlotOption(anyString(), anyString())).thenReturn(logicalStreamBuilder);
         when(logicalStreamBuilder.start()).thenReturn(stream);
         when(stream.readPending()).thenReturn(message).thenReturn(null);
-        when(stream.getLastReceiveLSN()).thenReturn(lsn);
 
         final ExecutorService executorService = Executors.newSingleThreadExecutor();
         executorService.submit(() -> logicalReplicationClient.connect());
@@ -124,8 +126,8 @@ class LogicalReplicationClientTest {
         Thread.sleep(20);
         executorService.shutdownNow();
 
-        verify(stream).setAppliedLSN(lsn);
-        verify(stream).setFlushedLSN(lsn);
+        verify(stream, never()).setAppliedLSN(LogSequenceNumber.INVALID_LSN);
+        verify(stream, never()).setFlushedLSN(LogSequenceNumber.INVALID_LSN);
         verify(streamApiInvocations).increment();
     }
 
@@ -198,7 +200,6 @@ class LogicalReplicationClientTest {
         when(logicalStreamBuilder.withSlotOption(anyString(), anyString())).thenReturn(logicalStreamBuilder);
         when(logicalStreamBuilder.start()).thenReturn(stream);
         when(stream.readPending()).thenReturn(message).thenReturn(null);
-        when(stream.getLastReceiveLSN()).thenReturn(lsn);
         when(stream.isClosed()).thenReturn(false, true);
 
         final ExecutorService executorService = Executors.newSingleThreadExecutor();
@@ -207,8 +208,8 @@ class LogicalReplicationClientTest {
         await().atMost(Duration.ofSeconds(1))
                 .untilAsserted(() -> verify(eventProcessor).process(message));
         Thread.sleep(20);
-        verify(stream).setAppliedLSN(lsn);
-        verify(stream).setFlushedLSN(lsn);
+        verify(stream, never()).setAppliedLSN(LogSequenceNumber.INVALID_LSN);
+        verify(stream, never()).setFlushedLSN(LogSequenceNumber.INVALID_LSN);
 
         logicalReplicationClient.disconnect();
         Thread.sleep(20);
@@ -235,7 +236,6 @@ class LogicalReplicationClientTest {
         when(logicalStreamBuilder.withSlotOption(anyString(), anyString())).thenReturn(logicalStreamBuilder);
         when(logicalStreamBuilder.start()).thenReturn(stream);
         when(stream.readPending()).thenReturn(message).thenReturn(null);
-        when(stream.getLastReceiveLSN()).thenReturn(lsn);
         when(stream.isClosed()).thenReturn(false, true);
 
         // First connect
@@ -244,8 +244,8 @@ class LogicalReplicationClientTest {
         await().atMost(Duration.ofSeconds(1))
                 .untilAsserted(() -> verify(eventProcessor, times(1)).process(message));
         Thread.sleep(20);
-        verify(stream).setAppliedLSN(lsn);
-        verify(stream).setFlushedLSN(lsn);
+        verify(stream, never()).setAppliedLSN(LogSequenceNumber.INVALID_LSN);
+        verify(stream, never()).setFlushedLSN(LogSequenceNumber.INVALID_LSN);
 
         // First disconnect
         logicalReplicationClient.disconnect();
@@ -261,8 +261,8 @@ class LogicalReplicationClientTest {
         await().atMost(Duration.ofSeconds(1))
                 .untilAsserted(() -> verify(eventProcessor, times(2)).process(message));
         Thread.sleep(20);
-        verify(stream, times(2)).setAppliedLSN(lsn);
-        verify(stream, times(2)).setFlushedLSN(lsn);
+        verify(stream, never()).setAppliedLSN(LogSequenceNumber.INVALID_LSN);
+        verify(stream, never()).setFlushedLSN(LogSequenceNumber.INVALID_LSN);
 
         // Second disconnect
         logicalReplicationClient.disconnect();
@@ -272,6 +272,101 @@ class LogicalReplicationClientTest {
         verifyNoMoreInteractions(stream, eventProcessor);
 
         executorService.shutdownNow();
+    }
+
+    @Test
+    void test_updateFlushedCommitLsn_updates_value_reported_to_stream() throws SQLException, InterruptedException {
+        final Connection connection = mock(Connection.class);
+        final PGConnection pgConnection = mock(PGConnection.class, RETURNS_DEEP_STUBS);
+        final ChainedLogicalStreamBuilder logicalStreamBuilder = mock(ChainedLogicalStreamBuilder.class);
+        final PGReplicationStream stream = mock(PGReplicationStream.class);
+        final ByteBuffer message = ByteBuffer.allocate(0);
+        final LogSequenceNumber commitLsn = LogSequenceNumber.valueOf("0/1234");
+
+        when(connectionManager.getConnection()).thenReturn(connection);
+        when(connection.unwrap(PGConnection.class)).thenReturn(pgConnection);
+        when(pgConnection.getReplicationAPI().replicationStream().logical()).thenReturn(logicalStreamBuilder);
+        when(logicalStreamBuilder.withSlotName(anyString())).thenReturn(logicalStreamBuilder);
+        when(logicalStreamBuilder.withSlotOption(anyString(), anyString())).thenReturn(logicalStreamBuilder);
+        when(logicalStreamBuilder.start()).thenReturn(stream);
+        when(stream.readPending()).thenReturn(message).thenReturn(null);
+
+        // Simulate a checkpoint callback updating the flushed commit LSN
+        logicalReplicationClient.updateFlushedCommitLsn(commitLsn);
+
+        final ExecutorService executorService = Executors.newSingleThreadExecutor();
+        executorService.submit(() -> logicalReplicationClient.connect());
+
+        await().atMost(Duration.ofSeconds(1))
+                .untilAsserted(() -> verify(eventProcessor).process(message));
+        Thread.sleep(20);
+        executorService.shutdownNow();
+
+        // After updateFlushedCommitLsn, the stream should report the commit LSN, not the read LSN
+        verify(stream, atLeastOnce()).setFlushedLSN(commitLsn);
+        verify(stream, atLeastOnce()).setAppliedLSN(commitLsn);
+    }
+
+    @Test
+    void test_null_message_reports_acked_lsn_when_set() throws SQLException, InterruptedException {
+        final Connection connection = mock(Connection.class);
+        final PGConnection pgConnection = mock(PGConnection.class, RETURNS_DEEP_STUBS);
+        final ChainedLogicalStreamBuilder logicalStreamBuilder = mock(ChainedLogicalStreamBuilder.class);
+        final PGReplicationStream stream = mock(PGReplicationStream.class);
+        final LogSequenceNumber commitLsn = LogSequenceNumber.valueOf("0/5678");
+
+        when(connectionManager.getConnection()).thenReturn(connection);
+        when(connection.unwrap(PGConnection.class)).thenReturn(pgConnection);
+        when(pgConnection.getReplicationAPI().replicationStream().logical()).thenReturn(logicalStreamBuilder);
+        when(logicalStreamBuilder.withSlotName(anyString())).thenReturn(logicalStreamBuilder);
+        when(logicalStreamBuilder.withSlotOption(anyString(), anyString())).thenReturn(logicalStreamBuilder);
+        when(logicalStreamBuilder.start()).thenReturn(stream);
+        // Always return null — stream is idle
+        when(stream.readPending()).thenReturn(null);
+
+        // Set the flushed LSN before connecting (simulates a prior checkpoint)
+        logicalReplicationClient.updateFlushedCommitLsn(commitLsn);
+
+        final ExecutorService executorService = Executors.newSingleThreadExecutor();
+        executorService.submit(() -> logicalReplicationClient.connect());
+
+        // Wait for a few null-branch iterations
+        await().atMost(Duration.ofSeconds(1))
+                .untilAsserted(() -> verify(stream, atLeastOnce()).setFlushedLSN(commitLsn));
+
+        executorService.shutdownNow();
+
+        // Even with no messages, the acked LSN should be reported
+        verify(stream, atLeastOnce()).setFlushedLSN(commitLsn);
+        verify(stream, atLeastOnce()).setAppliedLSN(commitLsn);
+    }
+
+    @Test
+    void test_null_message_does_not_report_invalid_lsn() throws SQLException, InterruptedException {
+        final Connection connection = mock(Connection.class);
+        final PGConnection pgConnection = mock(PGConnection.class, RETURNS_DEEP_STUBS);
+        final ChainedLogicalStreamBuilder logicalStreamBuilder = mock(ChainedLogicalStreamBuilder.class);
+        final PGReplicationStream stream = mock(PGReplicationStream.class);
+
+        when(connectionManager.getConnection()).thenReturn(connection);
+        when(connection.unwrap(PGConnection.class)).thenReturn(pgConnection);
+        when(pgConnection.getReplicationAPI().replicationStream().logical()).thenReturn(logicalStreamBuilder);
+        when(logicalStreamBuilder.withSlotName(anyString())).thenReturn(logicalStreamBuilder);
+        when(logicalStreamBuilder.withSlotOption(anyString(), anyString())).thenReturn(logicalStreamBuilder);
+        when(logicalStreamBuilder.start()).thenReturn(stream);
+        when(stream.readPending()).thenReturn(null);
+
+        // Do NOT set a flushed LSN — it stays at INVALID_LSN
+
+        final ExecutorService executorService = Executors.newSingleThreadExecutor();
+        executorService.submit(() -> logicalReplicationClient.connect());
+
+        Thread.sleep(100);  // Let a few null-branch iterations run
+        executorService.shutdownNow();
+
+        // Should never call setFlushedLSN with INVALID_LSN
+        verify(stream, never()).setFlushedLSN(any());
+        verify(stream, never()).setAppliedLSN(any());
     }
 
     private LogicalReplicationClient createObjectUnderTest() {
