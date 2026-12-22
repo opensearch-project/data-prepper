@@ -111,9 +111,9 @@ public class DimensionalTimeSliceCrawler implements Crawler<DimensionalTimeSlice
      * without acknowledgement otherwise. Must be called after {@link #initialize(List)} and before
      * the source starts.
      * <p>
-     * Only the leader reports. On every crawl it reports, for each dimension type, the start of the
-     * oldest window that is not proven completed, or the end of the newest window when every window
-     * is. A window that keeps failing therefore holds completeness at its start until it is
+     * Only the leader reports. On every crawl it reports, for each dimension type, the end of the
+     * unbroken run of completed windows, which is the start of the oldest window that is not proven
+     * completed. A window that keeps failing therefore holds completeness at its start until it is
      * delivered. Values never get ahead of the configured partition creation wait, because windows
      * are only created once they are that far in the past. See
      * {@link DimensionalTimeSliceCompletenessReporter} for how completion is proven.
@@ -306,7 +306,7 @@ public class DimensionalTimeSliceCrawler implements Crawler<DimensionalTimeSlice
             coordinator.createPartition(partition);
             final DimensionalTimeSliceCompletenessReporter reporter = completenessReporter;
             if (reporter != null) {
-                reporter.windowCreated(partition.getPartitionKey(), dimensionType, startTime);
+                reporter.windowCreated(dimensionType, startTime);
             }
             
             // Increment both counters for reliability
@@ -326,6 +326,10 @@ public class DimensionalTimeSliceCrawler implements Crawler<DimensionalTimeSlice
                 (DimensionalTimeSliceLeaderProgressState) leaderPartition.getProgressState().get();
         state.setRemainingDuration(updatedPollTime);
         state.setLastPollTime(updatedPollTime);
+        // Saved in the same write as the poll time, so a new leader continues from a value that
+        // covers every window recorded as created. Cleared while completeness is not reported.
+        final DimensionalTimeSliceCompletenessReporter reporter = completenessReporter;
+        state.setCompleteUpTo(reporter == null ? null : reporter.completeUpTo());
         leaderPartition.setLeaderProgressState(state);
         coordinator.saveProgressStateForPartition(leaderPartition, DEFAULT_EXTEND_LEASE_MINUTES);
     }

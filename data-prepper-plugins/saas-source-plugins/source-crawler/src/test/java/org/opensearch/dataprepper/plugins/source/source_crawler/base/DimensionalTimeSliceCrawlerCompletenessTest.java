@@ -21,7 +21,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.source.SourceCompleteness;
 import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
-import org.opensearch.dataprepper.model.source.coordinator.SourcePartitionStatus;
 import org.opensearch.dataprepper.model.source.coordinator.enhanced.EnhancedSourceCoordinator;
 import org.opensearch.dataprepper.plugins.source.source_crawler.coordination.partition.LeaderPartition;
 import org.opensearch.dataprepper.plugins.source.source_crawler.coordination.partition.SaasSourcePartition;
@@ -32,7 +31,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -94,8 +97,19 @@ class DimensionalTimeSliceCrawlerCompletenessTest {
     }
 
     private void givenStoreReturnsNothing() {
-        when(coordinator.queryPartitionsByStatus(eq(SaasSourcePartition.PARTITION_TYPE), any(SourcePartitionStatus.class)))
+        when(coordinator.queryCompletedPartitions(eq(SaasSourcePartition.PARTITION_TYPE), any(Instant.class)))
                 .thenReturn(List.of());
+    }
+
+    private static LeaderPartition incrementalLeaderPartition(final Map<String, Instant> saved) {
+        final Instant lastPollTime = Instant.now().minus(Duration.ofHours(1));
+        final DimensionalTimeSliceLeaderProgressState state = new DimensionalTimeSliceLeaderProgressState(lastPollTime, lastPollTime);
+        state.setCompleteUpTo(saved);
+        return new LeaderPartition(state);
+    }
+
+    private static Map<String, Instant> savedValues(final LeaderPartition leaderPartition) {
+        return ((DimensionalTimeSliceLeaderProgressState) leaderPartition.getProgressState().get()).getCompleteUpTo();
     }
 
     private static LeaderPartition historicalPullLeaderPartition(final Instant lookbackStart) {
@@ -118,7 +132,7 @@ class DimensionalTimeSliceCrawlerCompletenessTest {
         crawler.crawl(new LeaderPartition(new DimensionalTimeSliceLeaderProgressState(Instant.now(), Instant.now())), coordinator);
 
         verify(sourceCompletenessFactory, never()).create(any(), any());
-        verify(coordinator, never()).queryPartitionsByStatus(any(), any());
+        verify(coordinator, never()).queryCompletedPartitions(any(), any());
         verifyNoInteractions(sourceConfig);
     }
 
@@ -131,7 +145,7 @@ class DimensionalTimeSliceCrawlerCompletenessTest {
         crawler.crawl(new LeaderPartition(new DimensionalTimeSliceLeaderProgressState(Instant.now(), Instant.now())), coordinator);
 
         verify(sourceCompletenessFactory, never()).create(any(), any());
-        verify(coordinator, never()).queryPartitionsByStatus(any(), any());
+        verify(coordinator, never()).queryCompletedPartitions(any(), any());
     }
 
     @Test
@@ -153,17 +167,39 @@ class DimensionalTimeSliceCrawlerCompletenessTest {
     void completeness_is_reported_before_this_crawls_partitions_are_created() {
         enableCompleteness();
         givenStoreReturnsNothing();
+        final Instant saved = Instant.now().minus(Duration.ofHours(2));
 
-        crawler.crawl(new LeaderPartition(new DimensionalTimeSliceLeaderProgressState(
-                Instant.now().minus(Duration.ofHours(1)), Instant.now().minus(Duration.ofHours(1)))), coordinator);
+        crawler.crawl(incrementalLeaderPartition(Map.of(EXCHANGE, saved, TEAMS, saved)), coordinator);
 
         final InOrder inOrder = inOrder(coordinator);
-        inOrder.verify(coordinator).queryPartitionsByStatus(SaasSourcePartition.PARTITION_TYPE, SourcePartitionStatus.UNASSIGNED);
+        inOrder.verify(coordinator).queryCompletedPartitions(SaasSourcePartition.PARTITION_TYPE, saved);
         inOrder.verify(coordinator, times(2)).createPartition(any(SaasSourcePartition.class));
     }
 
     @Test
-    void windows_created_by_the_crawl_hold_completeness_until_proven_completed() {
+    void the_crawl_saves_the_values_with_the_poll_time_it_records() {
+        enableCompleteness();
+        final LeaderPartition leaderPartition = incrementalLeaderPartition(null);
+        final Instant windowStart = leaderPartition.getProgressState().get().getLastPollTime();
+
+        crawler.crawl(leaderPartition, coordinator);
+
+        assertThat(savedValues(leaderPartition), equalTo(Map.of(EXCHANGE, windowStart, TEAMS, windowStart)));
+        verify(coordinator).saveProgressStateForPartition(eq(leaderPartition), any());
+    }
+
+    @Test
+    void the_crawl_clears_saved_values_when_completeness_is_not_reported() {
+        final Instant saved = Instant.now().minus(Duration.ofHours(2));
+        final LeaderPartition leaderPartition = incrementalLeaderPartition(Map.of(EXCHANGE, saved, TEAMS, saved));
+
+        crawler.crawl(leaderPartition, coordinator);
+
+        assertThat(savedValues(leaderPartition), nullValue());
+    }
+
+    @Test
+    void the_first_crawl_starts_completeness_at_its_oldest_window_and_empty_answers_hold_it() {
         enableCompleteness();
         givenStoreReturnsNothing();
         final Instant lookbackStart = Instant.now().minus(Duration.ofMinutes(50)).truncatedTo(ChronoUnit.SECONDS);
@@ -176,12 +212,12 @@ class DimensionalTimeSliceCrawlerCompletenessTest {
         final Instant windowStart = ((DimensionalTimeSliceWorkerProgressState)
                 created.getValue().getProgressState().get()).getStartTime();
 
-        // The store returns nothing, as it does when a query fails, but the created windows stay pending
+        // The store returns nothing, as it does when a query fails, so completeness stays at the first window
         crawler.crawl(leaderPartition, coordinator);
         crawler.crawl(leaderPartition, coordinator);
 
-        verify(exchangeCompleteness).update(EXCHANGE, windowStart);
-        verify(teamsCompleteness).update(TEAMS, windowStart);
+        verify(exchangeCompleteness, times(2)).update(EXCHANGE, windowStart);
+        verify(teamsCompleteness, times(2)).update(TEAMS, windowStart);
         verify(exchangeCompleteness, never()).update(eq(EXCHANGE), argThat(time -> time.isAfter(windowStart)));
         verify(teamsCompleteness, never()).update(eq(TEAMS), argThat(time -> time.isAfter(windowStart)));
     }
@@ -189,11 +225,11 @@ class DimensionalTimeSliceCrawlerCompletenessTest {
     @Test
     void a_reporting_failure_does_not_stop_the_crawl() {
         enableCompleteness();
-        when(coordinator.queryPartitionsByStatus(SaasSourcePartition.PARTITION_TYPE, SourcePartitionStatus.UNASSIGNED))
+        when(coordinator.queryCompletedPartitions(any(), any()))
                 .thenThrow(new RuntimeException("coordination store unavailable"));
+        final Instant saved = Instant.now().minus(Duration.ofHours(2));
 
-        crawler.crawl(new LeaderPartition(new DimensionalTimeSliceLeaderProgressState(
-                Instant.now().minus(Duration.ofHours(1)), Instant.now().minus(Duration.ofHours(1)))), coordinator);
+        crawler.crawl(incrementalLeaderPartition(Map.of(EXCHANGE, saved, TEAMS, saved)), coordinator);
 
         verify(coordinator, times(2)).createPartition(any(SaasSourcePartition.class));
     }
