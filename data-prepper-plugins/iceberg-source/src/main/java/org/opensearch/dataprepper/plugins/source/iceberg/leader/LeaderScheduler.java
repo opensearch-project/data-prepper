@@ -187,7 +187,7 @@ public class LeaderScheduler implements Runnable {
             waitForSnapshotComplete(completionKey, taskCount);
 
             // Set lastProcessedSnapshotId so CDC starts from this snapshot
-            progressState.setLastProcessedSnapshotId(snapshotId);
+            progressState.setLastProcessedSnapshotId(tableName, snapshotId);
             sourceCoordinator.saveProgressStateForPartition(leaderPartition, DEFAULT_EXTEND_LEASE_DURATION);
 
             LOG.info("Initial load completed for table {} at snapshot {}", tableName, snapshotId);
@@ -208,7 +208,7 @@ public class LeaderScheduler implements Runnable {
             }
 
             final long currentSnapshotId = table.currentSnapshot().snapshotId();
-            final Long lastProcessedId = progressState.getLastProcessedSnapshotId();
+            final Long lastProcessedId = progressState.getLastProcessedSnapshotId(tableName);
 
             if (lastProcessedId != null && lastProcessedId.equals(currentSnapshotId)) {
                 continue;
@@ -218,7 +218,7 @@ public class LeaderScheduler implements Runnable {
                     table, lastProcessedId, currentSnapshotId);
 
             if (snapshotsToProcess.isEmpty()) {
-                progressState.setLastProcessedSnapshotId(currentSnapshotId);
+                progressState.setLastProcessedSnapshotId(tableName, currentSnapshotId);
                 continue;
             }
 
@@ -234,14 +234,14 @@ public class LeaderScheduler implements Runnable {
                 if (parentId == -1) {
                     LOG.info("First snapshot {} for {}, skipping (use initial_load)",
                             snapshot.snapshotId(), tableName);
-                    progressState.setLastProcessedSnapshotId(snapshot.snapshotId());
+                    progressState.setLastProcessedSnapshotId(tableName, snapshot.snapshotId());
                     continue;
                 }
 
                 if ("replace".equals(snapshot.operation())) {
                     LOG.debug("Skipping REPLACE snapshot {} for {}",
                             snapshot.snapshotId(), tableName);
-                    progressState.setLastProcessedSnapshotId(snapshot.snapshotId());
+                    progressState.setLastProcessedSnapshotId(tableName, snapshot.snapshotId());
                     continue;
                 }
 
@@ -272,7 +272,7 @@ public class LeaderScheduler implements Runnable {
                     processInsertOnlySnapshot(tableName, snapshot.snapshotId(), taskInfos);
                 }
 
-                progressState.setLastProcessedSnapshotId(snapshot.snapshotId());
+                progressState.setLastProcessedSnapshotId(tableName, snapshot.snapshotId());
                 sourceCoordinator.saveProgressStateForPartition(
                         leaderPartition, DEFAULT_EXTEND_LEASE_DURATION);
 

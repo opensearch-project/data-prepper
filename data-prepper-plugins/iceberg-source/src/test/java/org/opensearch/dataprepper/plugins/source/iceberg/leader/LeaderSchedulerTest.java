@@ -33,6 +33,7 @@ import org.opensearch.dataprepper.plugins.source.iceberg.shuffle.ShuffleStorage;
 import org.opensearch.dataprepper.plugins.certificate.model.Certificate;
 
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -44,7 +45,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -134,5 +138,60 @@ class LeaderSchedulerTest {
                 (EnhancedSourcePartition<?> p) -> p instanceof GlobalState));
         inOrder.verify(sourceCoordinator).createPartition(argThat(
                 (EnhancedSourcePartition<?> p) -> p instanceof InitialLoadTaskPartition));
+    }
+
+    @Test
+    void poll_afterInitialLoadOfMultipleTables_doesNotReplayExportedSnapshots() throws Exception {
+        final Table tableA = createTableWithExportableHistory(11L, 12L);
+        final Table tableB = createTableWithExportableHistory(21L, 22L);
+        final Map<String, Table> tables = new LinkedHashMap<>();
+        tables.put("db.table_a", tableA);
+        tables.put("db.table_b", tableB);
+        final LeaderScheduler scheduler = new LeaderScheduler(
+                sourceCoordinator,
+                Map.of("db.table_a", tableConfig, "db.table_b", tableConfig),
+                Duration.ofSeconds(1),
+                tables,
+                shuffleStorage, shuffleConfig, certificate);
+        when(sourceCoordinator.acquireAvailablePartition(LeaderPartition.PARTITION_TYPE))
+                .thenReturn(Optional.of(new LeaderPartition()));
+
+        final CountDownLatch firstPollDone = new CountDownLatch(3);
+        doAnswer(invocation -> {
+            firstPollDone.countDown();
+            return null;
+        }).when(sourceCoordinator).saveProgressStateForPartition(any(LeaderPartition.class), any(Duration.class));
+
+        final Thread thread = new Thread(scheduler);
+        thread.start();
+        assertThat(firstPollDone.await(5, TimeUnit.SECONDS), is(true));
+        thread.interrupt();
+        thread.join(2000);
+
+        verify(tableA, never()).newIncrementalChangelogScan();
+        verify(tableB, never()).newIncrementalChangelogScan();
+    }
+
+    private Table createTableWithExportableHistory(final long rootSnapshotId, final long currentSnapshotId) {
+        final Snapshot root = mock(Snapshot.class);
+        lenient().when(root.snapshotId()).thenReturn(rootSnapshotId);
+        final Snapshot current = mock(Snapshot.class);
+        when(current.snapshotId()).thenReturn(currentSnapshotId);
+        lenient().when(current.parentId()).thenReturn(rootSnapshotId);
+
+        final Table mockTable = mock(Table.class);
+        when(mockTable.currentSnapshot()).thenReturn(current);
+        lenient().when(mockTable.snapshot(rootSnapshotId)).thenReturn(root);
+        lenient().when(mockTable.snapshot(currentSnapshotId)).thenReturn(current);
+
+        final TableScan tableScan = mock(TableScan.class);
+        when(mockTable.newScan()).thenReturn(tableScan);
+        when(tableScan.useSnapshot(currentSnapshotId)).thenReturn(tableScan);
+        when(tableScan.planFiles()).thenReturn(CloseableIterable.withNoopClose(List.of()));
+
+        final String completionKey = "snapshot-completion-initial-" + currentSnapshotId;
+        when(sourceCoordinator.getPartition(completionKey))
+                .thenReturn(Optional.of(new GlobalState(completionKey, Map.of("total", 0, "completed", 0))));
+        return mockTable;
     }
 }
