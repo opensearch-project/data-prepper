@@ -44,8 +44,7 @@ import static org.opensearch.dataprepper.logging.DataPrepperMarkers.NOISY;
 
 public class SqsSinkService extends SqsSinkExecutor {
     private static final Logger LOG = LoggerFactory.getLogger(SqsSinkService.class);
-    public static final int MAX_BYTES_IN_BATCH = 256*1024;
-    public static final int MAX_EVENT_SIZE = 256*1024;
+    public static final int DEFAULT_MAX_EVENT_SIZE = 256*1024;
 
     private final Map<String, SqsSinkBatch> batchUrlMap;
     private final String queueUrl;
@@ -127,7 +126,7 @@ public class SqsSinkService extends SqsSinkExecutor {
 
     @Override
     public boolean exceedsMaxEventSizeThreshold(final long estimatedSize) {
-        return estimatedSize > MAX_EVENT_SIZE;
+        return estimatedSize > Math.max(DEFAULT_MAX_EVENT_SIZE, thresholdConfig.getMaxMessageSizeBytes());
     }
 
     @Override
