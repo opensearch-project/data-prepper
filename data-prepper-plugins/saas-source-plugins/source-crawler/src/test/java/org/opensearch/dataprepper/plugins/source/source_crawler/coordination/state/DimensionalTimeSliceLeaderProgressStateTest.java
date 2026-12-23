@@ -173,6 +173,22 @@ public class DimensionalTimeSliceLeaderProgressStateTest {
     }
 
     @Test
+    void unknown_properties_are_ignored_when_reading_leader_state() {
+        final String serialized = "{\"@class\":\"" + DimensionalTimeSliceLeaderProgressState.class.getName() + "\","
+                + "\"last_poll_time\":\"2024-10-20T02:27:15.717Z\","
+                + "\"remaining_duration\":\"2024-10-19T02:27:15.717Z\","
+                + "\"field_from_a_later_release\":{\"Exchange\":\"2024-10-20T01:00:00Z\"}}";
+        final LeaderPartition leaderPartition = new LeaderPartition(new DimensionalTimeSliceLeaderProgressState(Instant.now(), Instant.now()));
+
+        final DimensionalTimeSliceLeaderProgressState read =
+                (DimensionalTimeSliceLeaderProgressState) leaderPartition.convertToPartitionState(serialized);
+
+        assertNotNull(read);
+        assertEquals(Instant.parse("2024-10-20T02:27:15.717Z"), read.getLastPollTime());
+        assertEquals(Instant.parse("2024-10-19T02:27:15.717Z"), read.getRemainingDuration());
+    }
+
+    @Test
     void completeUpTo_is_not_written_when_absent() {
         final Instant lastPollTime = Instant.parse("2024-10-20T02:27:15.717Z");
         final LeaderPartition leaderPartition = new LeaderPartition(new DimensionalTimeSliceLeaderProgressState(lastPollTime, lastPollTime));

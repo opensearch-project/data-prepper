@@ -2,6 +2,7 @@ package org.opensearch.dataprepper.plugins.source.source_crawler.coordination.st
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonSetter;
@@ -23,6 +24,7 @@ import java.util.Map;
  * </ul>
  */
 @Data
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class DimensionalTimeSliceLeaderProgressState implements LeaderProgressState {
 
     private static final long MINUTES_PER_HOUR = 60;
