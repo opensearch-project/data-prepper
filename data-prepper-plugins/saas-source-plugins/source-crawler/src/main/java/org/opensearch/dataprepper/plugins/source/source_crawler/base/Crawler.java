@@ -18,4 +18,11 @@ public interface Crawler<T extends SaasWorkerProgressState> {
                           Buffer<Record<Event>> buffer,
                           AcknowledgementSet acknowledgementSet);
 
+    /**
+     * Called when this node stops being the leader, so the crawler can drop state that only the
+     * leader maintains. The default does nothing.
+     */
+    default void onLeadershipLost() {
+    }
+
 }

@@ -33,4 +33,9 @@ public final class NoOpSourceCompletenessFactory implements SourceCompletenessFa
     public SourceCompleteness create(final String scope, final Duration expectedPollInterval) {
         return NoOpSourceCompleteness.getInstance();
     }
+
+    @Override
+    public boolean isEnabled() {
+        return false;
+    }
 }
