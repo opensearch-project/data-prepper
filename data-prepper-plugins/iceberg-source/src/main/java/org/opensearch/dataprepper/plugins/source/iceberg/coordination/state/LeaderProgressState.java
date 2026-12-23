@@ -12,6 +12,9 @@ package org.opensearch.dataprepper.plugins.source.iceberg.coordination.state;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 
+import java.util.HashMap;
+import java.util.Map;
+
 public class LeaderProgressState {
 
     @JsonProperty("initialized")
@@ -19,6 +22,9 @@ public class LeaderProgressState {
 
     @JsonProperty("lastProcessedSnapshotId")
     private Long lastProcessedSnapshotId;
+
+    @JsonProperty("lastProcessedSnapshotIds")
+    private final Map<String, Long> lastProcessedSnapshotIds = new HashMap<>();
 
     public boolean isInitialized() {
         return initialized;
@@ -32,7 +38,11 @@ public class LeaderProgressState {
         return lastProcessedSnapshotId;
     }
 
-    public void setLastProcessedSnapshotId(final Long lastProcessedSnapshotId) {
-        this.lastProcessedSnapshotId = lastProcessedSnapshotId;
+    public Long getLastProcessedSnapshotId(final String tableName) {
+        return lastProcessedSnapshotIds.getOrDefault(tableName, lastProcessedSnapshotId);
+    }
+
+    public void setLastProcessedSnapshotId(final String tableName, final Long snapshotId) {
+        lastProcessedSnapshotIds.put(tableName, snapshotId);
     }
 }
