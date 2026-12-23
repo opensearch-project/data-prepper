@@ -19,12 +19,19 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.jar.Attributes;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
+import java.util.jar.JarOutputStream;
 
 import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.not;
+import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.MatcherAssert.assertThat;
 
 /**
@@ -255,6 +262,111 @@ class DataPrepperOsgiPluginFunctionalTest {
             // Each entry of the declared package list is trimmed, so no clause starts with whitespace
             assertThat(exportPackage, not(containsString(", com.example.")));
             assertThat(pluginClasses, is("com.example.alpha,com.example.beta"));
+        }
+    }
+
+    /**
+     * Writes a module into a file-based Maven repository inside the test project, so the build resolves
+     * it without network access.
+     */
+    private void publishLocalModule(final String group, final String module, final String version,
+                                    final String resourcePath) throws IOException {
+        final Path dir = projectDir.resolve("repo").resolve(group.replace('.', '/')).resolve(module).resolve(version);
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve(module + "-" + version + ".pom"),
+                "<project xmlns=\"http://maven.apache.org/POM/4.0.0\"><modelVersion>4.0.0</modelVersion>"
+                        + "<groupId>" + group + "</groupId><artifactId>" + module + "</artifactId>"
+                        + "<version>" + version + "</version></project>\n");
+        try (OutputStream out = Files.newOutputStream(dir.resolve(module + "-" + version + ".jar"));
+             JarOutputStream jar = new JarOutputStream(out)) {
+            jar.putNextEntry(new JarEntry(resourcePath));
+            jar.write("present".getBytes(StandardCharsets.UTF_8));
+            jar.closeEntry();
+        }
+    }
+
+    private void writeEmbeddingProject(final String bundleBlock) throws IOException {
+        Files.writeString(projectDir.resolve("settings.gradle"),
+                "rootProject.name = 'embedding-plugin'\ninclude 'helper'\n");
+        publishLocalModule("com.example", "external", "1.0", "META-INF/services/com.example.Service");
+        publishLocalModule("org.slf4j", "slf4j-api", "2.0.0", "org/slf4j/marker.txt");
+
+        Files.createDirectories(projectDir.resolve("helper/src/main/java/com/example/helper"));
+        Files.writeString(projectDir.resolve("helper/build.gradle"), "plugins {\n    id 'java-library'\n}\n");
+        Files.writeString(projectDir.resolve("helper/src/main/java/com/example/helper/Helper.java"),
+                "package com.example.helper;\npublic class Helper {}\n");
+
+        Files.writeString(projectDir.resolve("build.gradle"), "plugins {\n"
+                + "    id 'java'\n"
+                + "    id 'org.opensearch.dataprepper.plugin'\n"
+                + "}\n"
+                + "version = '1.0.0'\n"
+                + "repositories {\n"
+                + "    maven { url = uri('repo') }\n"
+                + "}\n"
+                + "dependencies {\n"
+                + "    implementation project(':helper')\n"
+                + "    implementation 'com.example:external:1.0'\n"
+                + "    implementation 'org.slf4j:slf4j-api:2.0.0'\n"
+                + "}\n"
+                + bundleBlock);
+
+        final Path srcDir = projectDir.resolve("src/main/java/org/opensearch/dataprepper/plugins/embed");
+        Files.createDirectories(srcDir);
+        Files.writeString(srcDir.resolve("EmbedPlugin.java"),
+                "package org.opensearch.dataprepper.plugins.embed;\n"
+                        + "import com.example.helper.Helper;\n"
+                        + "public class EmbedPlugin {\n"
+                        + "    public Helper helper() { return new Helper(); }\n"
+                        + "    public Class<?> processor() { return javax.annotation.processing.Processor.class; }\n"
+                        + "}\n");
+        final Path metaInf = projectDir.resolve("src/main/resources/META-INF");
+        Files.createDirectories(metaInf);
+        Files.writeString(metaInf.resolve("data-prepper.plugins.properties"),
+                "org.opensearch.dataprepper.plugin.packages=org.opensearch.dataprepper.plugins.embed\n");
+    }
+
+    private BuildResult buildJar() {
+        return GradleRunner.create()
+                .withProjectDir(projectDir.toFile())
+                .withPluginClasspath()
+                .withArguments("jar", "--stacktrace")
+                .forwardOutput()
+                .build();
+    }
+
+    @Test
+    void build_with_embedding_inlines_projects_nests_modules_and_skips_host_provided_modules() throws IOException {
+        writeEmbeddingProject("dataPrepperBundle {\n"
+                + "    embedDependencies = true\n"
+                + "    hostProvidedProjects = []\n"
+                + "    optionalImports = ['javax.annotation.processing']\n"
+                + "}\n");
+
+        assertThat(buildJar().task(":jar").getOutcome(), is(TaskOutcome.SUCCESS));
+
+        try (JarFile jar = new JarFile(projectDir.resolve("build/libs/embedding-plugin-1.0.0.jar").toFile())) {
+            final Attributes attributes = jar.getManifest().getMainAttributes();
+            assertThat("project dependency classes are inlined",
+                    jar.getEntry("com/example/helper/Helper.class") != null, is(true));
+            assertThat("third-party jars are nested", jar.getEntry("lib/external-1.0.jar") != null, is(true));
+            assertThat("host-provided modules are not embedded", jar.getEntry("lib/slf4j-api-2.0.0.jar"), is(nullValue()));
+            assertThat(attributes.getValue("Bundle-ClassPath"), is(".,lib/external-1.0.jar"));
+            assertThat(attributes.getValue("Import-Package"),
+                    containsString("javax.annotation.processing;resolution:=optional"));
+        }
+    }
+
+    @Test
+    void build_without_embedding_packages_no_dependencies() throws IOException {
+        writeEmbeddingProject("");
+
+        assertThat(buildJar().task(":jar").getOutcome(), is(TaskOutcome.SUCCESS));
+
+        try (JarFile jar = new JarFile(projectDir.resolve("build/libs/embedding-plugin-1.0.0.jar").toFile())) {
+            assertThat(jar.getEntry("lib/external-1.0.jar"), is(nullValue()));
+            assertThat(jar.getEntry("com/example/helper/Helper.class"), is(nullValue()));
+            assertThat(jar.getManifest().getMainAttributes().getValue("Bundle-ClassPath"), is(nullValue()));
         }
     }
 }

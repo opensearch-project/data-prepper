@@ -64,6 +64,13 @@ public class PluginProviderLoader {
     }
 
     /**
+     * @return true when this loader was constructed with {@code -Ddata-prepper.plugin.framework=osgi}
+     */
+    boolean isOsgiMode() {
+        return MODE_OSGI.equalsIgnoreCase(frameworkMode);
+    }
+
+    /**
      * Returns the plugin providers to consult for plugin lookups, in precedence order.
      * <p>
      * Providers added through {@link #registerProvider(PluginProvider)} — the OSGi providers — come first,
@@ -80,7 +87,7 @@ public class PluginProviderLoader {
     Collection<PluginProvider> getPluginProviders() {
         final List<PluginProvider> pluginProviders;
 
-        if (MODE_OSGI.equalsIgnoreCase(frameworkMode) && !additionalProviders.isEmpty()) {
+        if (isOsgiMode() && !additionalProviders.isEmpty()) {
             pluginProviders = new ArrayList<>(additionalProviders);
             pluginProviders.addAll(classpathProviders);
             LOG.debug("Plugin framework running in OSGi mode with {} providers ({} OSGi + {} classpath)",

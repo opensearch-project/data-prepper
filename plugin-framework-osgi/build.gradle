@@ -109,85 +109,139 @@ task integrationTest(type: Test) {
     }
 }
 
-// Generate a resource file listing all shared API packages from data-prepper-api.
+// Resolves the modules whose packages the host exports to bundles. It is separate from
+// runtimeClasspath so that gcp-plugin-api and the Google jars it brings stay off this module's own
+// classpath; they reach lib/ through the plugin aggregation as before.
+configurations {
+    sharedPackageModules {
+        canBeConsumed = false
+        canBeResolved = true
+        extendsFrom configurations.implementation, configurations.runtimeOnly
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+            attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.LIBRARY))
+            attribute(LibraryElements.LIBRARY_ELEMENTS_ATTRIBUTE, objects.named(LibraryElements, LibraryElements.JAR))
+            attribute(Bundling.BUNDLING_ATTRIBUTE, objects.named(Bundling, Bundling.EXTERNAL))
+        }
+    }
+}
+
+dependencies {
+    sharedPackageModules project(':data-prepper-plugins:gcp-plugin-api')
+    // The unit and integration tests read export versions from the real JARs at runtime, so they need the
+    // same host-provided modules on their classpath that lib/ has.
+    testRuntimeOnly project(':data-prepper-plugins:gcp-plugin-api')
+}
+
+// Generate a resource file listing the packages the host shares with OSGi bundles.
 // The generated file is read at runtime by DataPrepperOsgiPackages to build
 // the FRAMEWORK_SYSTEMPACKAGES_EXTRA value for Felix.
-// Rule: include every org.opensearch.dataprepper.* package EXCEPT
-// org.opensearch.dataprepper.plugins.* (reserved for plugin implementations).
-// Also includes third-party packages that cross the host/plugin boundary.
+//
+// Data Prepper packages: every org.opensearch.dataprepper.* package EXCEPT
+// org.opensearch.dataprepper.plugins.* in the source of each shared API project. They are exported at
+// the Data Prepper version.
+//
+// Third-party packages: EVERY package of each host-provided module, read from the resolved jar.
+// Exporting whole modules rather than a hand-picked list matters because bnd imports sub-packages a list
+// misses (google-http-client's http.javanet and json.webtoken, slf4j's event and helpers), and a missing
+// export stops a bundle from resolving. No version is written here: DataPrepperOsgiPackages reads it at
+// startup from the pom.properties of the JAR that holds each module's probe class, so the export always
+// matches the JAR that is actually running. Versions resolved for this module alone can differ from
+// lib/ (slf4j-api resolved to 2.0.11 here while lib/ shipped 2.0.17).
+def sharedApiProjects = [':data-prepper-api', ':data-prepper-plugins:gcp-plugin-api']
+def sharedModules = [
+        'com.fasterxml.jackson.core:jackson-annotations',
+        'jakarta.validation:jakarta.validation-api',
+        'org.slf4j:slf4j-api',
+        // google-auth and google-http-client cross the boundary through gcp-plugin-api:
+        // GcpCredentialsSupplier.getCredentials returns com.google.auth.oauth2.GoogleCredentials.
+        'com.google.auth:google-auth-library-credentials',
+        'com.google.auth:google-auth-library-oauth2-http',
+        'com.google.http-client:google-http-client',
+]
+
+def classEntriesInJar = { File jarFile ->
+    def entries = new TreeSet<String>()
+    new java.util.zip.ZipFile(jarFile).withCloseable { zip ->
+        zip.entries().each { entry ->
+            def name = entry.name
+            if (name.endsWith('.class') && !name.startsWith('META-INF/') && name.contains('/')) {
+                entries.add(name)
+            }
+        }
+    }
+    entries
+}
+
 task generateSharedPackagesResource {
-    def apiSourceDir = project(':data-prepper-api').file('src/main/java')
+    def apiSourceDirs = sharedApiProjects.collect { project(it).file('src/main/java') }
     def outputDir = layout.buildDirectory.dir('generated-resources/osgi-packages')
-    inputs.dir(apiSourceDir)
+    apiSourceDirs.each { inputs.dir(it) }
     inputs.property("apiVersion", project(':data-prepper-api').version)
 
-    // Third-party packages that cross the host/plugin boundary, mapped to the module that supplies
-    // each one. They must be exported WITH a version: an export carrying no version attribute
-    // defaults to 0.0.0 and therefore satisfies none of the version ranges bnd computes for a
-    // plugin bundle (for example com.fasterxml.jackson.annotation;version="[2.21,3)"), so every
-    // real plugin would fail to resolve at startup. Versions are read from the versions actually
-    // resolved for this build rather than hardcoded, so they cannot drift out of those ranges.
-    def thirdPartyPackageModules = [
-            'com.fasterxml.jackson.annotation': 'com.fasterxml.jackson.core:jackson-annotations',
-            'jakarta.validation'              : 'jakarta.validation:jakarta.validation-api',
-            'jakarta.validation.constraints'  : 'jakarta.validation:jakarta.validation-api',
-            // slf4j-api splits the logger API (org.slf4j) from the provider SPI (org.slf4j.spi).
-            // SLF4J 2.x bytecode references the SPI, so bnd adds it to the imports of virtually any
-            // plugin that logs; org.slf4j alone is not enough. org.slf4j itself is exported by
-            // DataPrepperOsgiPackages.SLF4J_PACKAGE.
-            'org.slf4j.spi'                   : 'org.slf4j:slf4j-api',
-    ]
-    def thirdPartyExports = providers.provider {
-        def resolvedVersions = configurations.runtimeClasspath.resolvedConfiguration
-                .lenientConfiguration.allModuleDependencies
-                .collectEntries { [("${it.moduleGroup}:${it.moduleName}".toString()): it.moduleVersion] }
-        thirdPartyPackageModules.collect { packageName, module ->
-            def resolvedVersion = resolvedVersions[module]
-            if (resolvedVersion == null) {
-                throw new GradleException("Cannot resolve a version for ${module}, which supplies the " +
-                        "'${packageName}' package exported to OSGi bundles. Add it to this project's " +
-                        "runtime classpath or remove it from thirdPartyPackageModules.")
-            }
-            "${packageName};version=\"${resolvedVersion}\""
-        }.join(',')
-    }
-    inputs.property("thirdPartyExports", thirdPartyExports)
+    def moduleArtifacts = configurations.sharedPackageModules.incoming.artifacts
+    inputs.files(moduleArtifacts.artifactFiles)
+    inputs.property("sharedModules", sharedModules)
 
     outputs.dir(outputDir)
     doLast {
-        def dir = outputDir.get().asFile
-        def metaInf = new File(dir, 'META-INF')
-        metaInf.mkdirs()
+        def artifactsByModule = [:]
+        moduleArtifacts.artifacts.each { artifact ->
+            def id = artifact.id.componentIdentifier
+            if (id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier) {
+                artifactsByModule["${id.group}:${id.module}".toString()] = artifact
+            }
+        }
+        // Recorded per module as group/artifact, the path under META-INF/maven/ where its pom.properties lives
+        def thirdPartyModules = [:]
+        sharedModules.each { module ->
+            def artifact = artifactsByModule[module]
+            if (artifact == null) {
+                throw new GradleException("Cannot resolve ${module}, whose packages are exported to OSGi bundles. "
+                        + "Add it to the sharedPackageModules configuration or remove it from sharedModules.")
+            }
+            def classEntries = classEntriesInJar(artifact.file)
+            if (classEntries.isEmpty()) {
+                throw new GradleException("${module} contains no classes, so it has no packages to export.")
+            }
+            def packages = new TreeSet<String>(classEntries.collect { it.substring(0, it.lastIndexOf('/')).replace('/', '.') })
+            thirdPartyModules[module.replace(':', '/')] = [packages: packages, probe: classEntries.first()]
+        }
 
-        // Discover all packages under org.opensearch.dataprepper in data-prepper-api
-        def baseDir = apiSourceDir.toPath()
         def packages = new TreeSet<String>()
-        apiSourceDir.eachDirRecurse { subDir ->
-            // Only include directories that contain at least one .java file
-            def hasJava = subDir.listFiles({ f -> f.name.endsWith('.java') } as FileFilter)?.length > 0
-            if (hasJava) {
-                def relative = baseDir.relativize(subDir.toPath()).toString()
-                def pkg = relative.replace(File.separator, '.')
-                if (pkg.startsWith('org.opensearch.dataprepper') && !pkg.startsWith('org.opensearch.dataprepper.plugins')) {
-                    packages.add(pkg)
+        apiSourceDirs.each { apiSourceDir ->
+            def baseDir = apiSourceDir.toPath()
+            apiSourceDir.eachDirRecurse { subDir ->
+                def hasJava = subDir.listFiles({ f -> f.name.endsWith('.java') } as FileFilter)?.length > 0
+                if (hasJava) {
+                    def pkg = baseDir.relativize(subDir.toPath()).toString().replace(File.separator, '.')
+                    if (pkg.startsWith('org.opensearch.dataprepper') && !pkg.startsWith('org.opensearch.dataprepper.plugins')) {
+                        packages.add(pkg)
+                    }
                 }
             }
         }
 
-        // Write version resource (still needed for OSGi version resolution)
-        def versionFile = new File(metaInf, 'data-prepper-api.version.properties')
-        versionFile.text = "data-prepper-api.version=${project(':data-prepper-api').version}\n"
+        def metaInf = new File(outputDir.get().asFile, 'META-INF')
+        metaInf.mkdirs()
 
-        // Write shared packages resource
-        def packagesFile = new File(metaInf, 'osgi-shared-packages.properties')
+        // Write version resource (still needed for OSGi version resolution)
+        new File(metaInf, 'data-prepper-api.version.properties').text =
+                "data-prepper-api.version=${project(':data-prepper-api').version}\n"
+
         def sb = new StringBuilder()
         sb.append("# Auto-generated by plugin-framework-osgi build. Do not edit.\n")
-        sb.append("# Lists packages from data-prepper-api shared with OSGi bundles.\n")
-        sb.append("# Rule: org.opensearch.dataprepper.* except org.opensearch.dataprepper.plugins.*\n")
+        sb.append("# Data Prepper packages: org.opensearch.dataprepper.* except org.opensearch.dataprepper.plugins.*,\n")
+        sb.append("# from ${sharedApiProjects.join(', ')}.\n")
         sb.append("data-prepper.packages=${packages.join(',')}\n")
-        // Third-party packages shared across the host/plugin boundary, each with its resolved version
-        sb.append("third-party.packages=${thirdPartyExports.get()}\n")
-        packagesFile.text = sb.toString()
+        sb.append("# Every package of each host-provided module. The export version is read at startup from the\n")
+        sb.append("# pom.properties of the JAR holding the module's probe class.\n")
+        sb.append("third-party.modules=${thirdPartyModules.keySet().join(',')}\n")
+        thirdPartyModules.each { module, details ->
+            sb.append("third-party.${module}.packages=${details.packages.join(',')}\n")
+            sb.append("third-party.${module}.probe=${details.probe}\n")
+        }
+        new File(metaInf, 'osgi-shared-packages.properties').text = sb.toString()
     }
 }
 

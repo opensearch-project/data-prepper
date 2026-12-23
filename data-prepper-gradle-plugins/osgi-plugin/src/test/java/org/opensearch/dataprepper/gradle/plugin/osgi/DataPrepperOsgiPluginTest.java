@@ -20,6 +20,7 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.is;
@@ -150,5 +151,32 @@ class DataPrepperOsgiPluginTest {
                 .build();
         final String symbolicName = DataPrepperOsgiPlugin.computeSymbolicName(project);
         assertThat(symbolicName, is(equalTo("org.opensearch.dataprepper.plugin.s3.sink.v2")));
+    }
+
+    // ========================================================================
+    // toImportPackage tests
+    // ========================================================================
+
+    @Test
+    void toImportPackage_without_embedding_or_optional_imports_is_a_wildcard() {
+        assertThat(DataPrepperOsgiPlugin.toImportPackage(List.of(), false), is(equalTo("*")));
+    }
+
+    @Test
+    void toImportPackage_marks_each_listed_pattern_optional_before_the_wildcard() {
+        assertThat(DataPrepperOsgiPlugin.toImportPackage(List.of("android.*", " com.google.appengine.* "), false),
+                is(equalTo("android.*;resolution:=optional,com.google.appengine.*;resolution:=optional,*")));
+    }
+
+    @Test
+    void toImportPackage_with_embedding_makes_sun_packages_optional() {
+        assertThat(DataPrepperOsgiPlugin.toImportPackage(List.of(), true),
+                is(equalTo("sun.*;resolution:=optional,*")));
+    }
+
+    @Test
+    void toImportPackage_does_not_repeat_sun_when_it_is_listed() {
+        assertThat(DataPrepperOsgiPlugin.toImportPackage(List.of("sun.*"), true),
+                is(equalTo("sun.*;resolution:=optional,*")));
     }
 }
