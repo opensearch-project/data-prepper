@@ -14,6 +14,7 @@ import com.mongodb.client.model.changestream.OperationType;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
 import org.bson.BsonDocument;
+import org.bson.BsonTimestamp;
 import org.bson.Document;
 import org.opensearch.dataprepper.common.concurrent.BackgroundThreadFactory;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
@@ -31,6 +32,7 @@ import org.opensearch.dataprepper.plugins.mongo.utils.DocumentDBSourceAggregateM
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -61,6 +63,9 @@ public class StreamWorker {
     static final String BYTES_RECEIVED = "bytesReceived";
     static final String BYTES_PROCESSED = "bytesProcessed";
     private static final long MILLI_SECOND = 1_000_000L;
+    // Allows for the leader's clock running ahead of the cluster's. Replaying these events is safe because export records
+    // are versioned VERSION_OVERLAP_TIME_FOR_EXPORT (5 minutes) before the export start time, so the stream still wins.
+    private static final long START_TIME_CLOCK_SKEW_MARGIN_MILLIS = Duration.ofMinutes(1).toMillis();
     private static final String UPDATE_DESCRIPTION = "updateDescription";
     private static final int BUFFER_WRITE_TIMEOUT_MILLIS = 15_000;
     private final RecordBufferWriter recordBufferWriter;
@@ -146,16 +151,32 @@ public class StreamWorker {
     }
 
     private MongoCursor<ChangeStreamDocument<Document>> getChangeStreamCursor(final MongoCollection<Document> collection,
-                            final String resumeToken
+                            final String resumeToken,
+                            final long startTimeMillis
                             ) {
         final ChangeStreamIterable<Document> changeStreamIterable = collection.watch(
                         List.of(Aggregates.project(Projections.exclude(UPDATE_DESCRIPTION))))
-                .batchSize(streamBatchSize);
+                .batchSize(streamBatchSize)
+                .fullDocument(FullDocument.UPDATE_LOOKUP);
 
-        if (resumeToken == null) {
-            return changeStreamIterable.fullDocument(FullDocument.UPDATE_LOOKUP).iterator();
-        } else {
-            return changeStreamIterable.fullDocument(FullDocument.UPDATE_LOOKUP).resumeAfter(BsonDocument.parse(resumeToken)).maxAwaitTime(60, TimeUnit.SECONDS).iterator();
+        if (resumeToken != null) {
+            return changeStreamIterable.resumeAfter(BsonDocument.parse(resumeToken)).maxAwaitTime(60, TimeUnit.SECONDS).iterator();
+        }
+        if (startTimeMillis > 0) {
+            final long streamStartMillis = startTimeMillis - START_TIME_CLOCK_SKEW_MARGIN_MILLIS;
+            return changeStreamIterable.startAtOperationTime(new BsonTimestamp((int) (streamStartMillis / 1000), 0)).iterator();
+        }
+        return changeStreamIterable.iterator();
+    }
+
+    // startAtOperationTime requires MongoDB 4.0 or Amazon DocumentDB 4.0
+    private boolean supportsStartAtOperationTime(final MongoDatabase database) {
+        final Object version = database.runCommand(new Document("buildInfo", 1)).get("version");
+        try {
+            return Integer.parseInt(String.valueOf(version).split("\\.")[0]) >= 4;
+        } catch (final NumberFormatException e) {
+            LOG.warn("Unrecognized server version {}", version);
+            return false;
         }
     }
 
@@ -187,6 +208,12 @@ public class StreamWorker {
         }
 
         try (MongoClient mongoClient = MongoDBConnection.getMongoClient(sourceConfig)) {
+            long startTimeMillis = 0L;
+            // A stream that starts while the export is in progress starts at the export's start time, so writes made
+            // between the export snapshot and this open are not lost.
+            if (resumeToken.isEmpty() && shouldWaitForExport(streamPartition)) {
+                startTimeMillis = streamPartition.getProgressState().map(StreamProgressState::getStartTime).orElse(0L);
+            }
 
             // Access the database
             MongoDatabase database = mongoClient.getDatabase(collectionDBNameList.get(0));
@@ -194,7 +221,12 @@ public class StreamWorker {
             // Access the collection you want to stream data from
             MongoCollection<Document> collection = database.getCollection(collectionDbName.substring(collectionDBNameList.get(0).length() + 1));
 
-            try (MongoCursor<ChangeStreamDocument<Document>> cursor = getChangeStreamCursor(collection, resumeToken.orElse(null))) {
+            if (startTimeMillis > 0 && !supportsStartAtOperationTime(database)) {
+                LOG.warn("The server does not support starting a change stream at a time; starting it at the current time "
+                        + "instead of {}, so changes made since then may be missing", Instant.ofEpochMilli(startTimeMillis));
+                startTimeMillis = 0L;
+            }
+            try (MongoCursor<ChangeStreamDocument<Document>> cursor = getChangeStreamCursor(collection, resumeToken.orElse(null), startTimeMillis)) {
                 while ((shouldWaitForExport(streamPartition) || shouldWaitForS3Partition(streamPartition.getCollection())) && !Thread.currentThread().isInterrupted()) {
                     LOG.info("Initial load not complete for collection {}, waiting for initial load to be complete before resuming streams.", collectionDbName);
                     try {
@@ -223,8 +255,12 @@ public class StreamWorker {
                                 final String record;
                                 if (OperationType.DELETE == operationType) {
                                     record = document.getDocumentKey().toJson(JSON_WRITER_SETTINGS);
-                                } else {
+                                } else if (document.getFullDocument() != null) {
                                     record = document.getFullDocument().toJson(JSON_WRITER_SETTINGS);
+                                } else {
+                                    // The document was deleted before the update was looked up; its delete event follows
+                                    LOG.warn("Skipping {} event without a full document", operationType);
+                                    continue;
                                 }
                                 final long eventCreateTimeEpochMillis = document.getClusterTime().getTime() * 1_000L;
                                 final long eventCreationTimeEpochNanos = calculateTieBreakingVersionFromTimestamp(document.getClusterTime().getTime());
@@ -359,7 +395,10 @@ public class StreamWorker {
                 lock.lock();
                 LOG.debug("Writing to buffer due to buffer write delay");
                 try {
-                    writeToBuffer();
+                    // The stream thread may have flushed these records while this thread waited for the lock
+                    if (!records.isEmpty()) {
+                        writeToBuffer();
+                    }
                 } catch(Exception e){
                     // this will only happen if writing to buffer gets interrupted from shutdown,
                     // otherwise it's infinite backoff and retry

@@ -2,6 +2,8 @@ package org.opensearch.dataprepper.plugins.source.source_crawler.coordination.st
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import lombok.Data;
@@ -9,6 +11,7 @@ import org.opensearch.dataprepper.plugins.source.source_crawler.base.LeaderProgr
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 
 /**
  * Leader progress state for dimensional time slice crawler.
@@ -21,6 +24,7 @@ import java.time.Instant;
  * </ul>
  */
 @Data
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class DimensionalTimeSliceLeaderProgressState implements LeaderProgressState {
 
     private static final long MINUTES_PER_HOUR = 60;
@@ -31,6 +35,13 @@ public class DimensionalTimeSliceLeaderProgressState implements LeaderProgressSt
     @JsonProperty("remaining_duration")
     private Instant remainingDuration;
 
+    /**
+     * Acknowledged completeness per dimension type: every window of the dimension that ends at or
+     * before this time is completed. Written only while completeness metrics are reported.
+     */
+    @JsonProperty("complete_up_to")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Map<String, Instant> completeUpTo;
 
     /**
      * Primary constructor supporting both new and legacy formats.

@@ -25,7 +25,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -221,5 +223,42 @@ public class LeaderSchedulerTest {
 
         // Verify that saveProgressStateForPartition was attempted multiple times
         verify(coordinator, atLeast(2)).saveProgressStateForPartition(any(LeaderPartition.class), any(Duration.class));
+    }
+
+    @Test
+    void crawler_is_told_when_leadership_is_lost_because_the_lease_cannot_be_saved() {
+        final LeaderScheduler leaderScheduler = new LeaderScheduler(coordinator, crawler);
+        leaderScheduler.setLeaseInterval(Duration.ofMillis(10));
+        final LeaderPartition leaderPartition = new LeaderPartition(new TokenPaginationCrawlerLeaderProgressState(""));
+        when(coordinator.acquireAvailablePartition(LeaderPartition.PARTITION_TYPE))
+                .thenReturn(Optional.of(leaderPartition))
+                .thenReturn(Optional.empty());
+        doThrow(new RuntimeException("coordination store unavailable"))
+                .when(coordinator).saveProgressStateForPartition(any(LeaderPartition.class), any(Duration.class));
+
+        final ExecutorService executorService = Executors.newSingleThreadExecutor();
+        executorService.submit(leaderScheduler);
+        try {
+            verify(crawler, timeout(5000)).onLeadershipLost();
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void crawler_is_told_about_leadership_only_when_the_leader_shuts_down() {
+        final LeaderScheduler leaderScheduler = new LeaderScheduler(coordinator, crawler);
+        leaderScheduler.setLeaseInterval(Duration.ofMillis(10));
+        final LeaderPartition leaderPartition = new LeaderPartition(new TokenPaginationCrawlerLeaderProgressState(""));
+        when(coordinator.acquireAvailablePartition(LeaderPartition.PARTITION_TYPE)).thenReturn(Optional.of(leaderPartition));
+
+        final ExecutorService executorService = Executors.newSingleThreadExecutor();
+        executorService.submit(leaderScheduler);
+        verify(crawler, timeout(5000).atLeast(2)).crawl(leaderPartition, coordinator);
+        verify(crawler, never()).onLeadershipLost();
+
+        executorService.shutdownNow();
+        verify(coordinator, timeout(5000)).giveUpPartition(leaderPartition);
+        verify(crawler, timeout(5000)).onLeadershipLost();
     }
 }
