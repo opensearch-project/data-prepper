@@ -13,7 +13,9 @@ import org.opensearch.dataprepper.model.plugin.PluginComponentType;
 import org.opensearch.dataprepper.model.pipeline.HeadlessPipeline;
 import org.opensearch.dataprepper.model.record.Record;
 
+import java.time.Duration;
 import java.util.Collection;
+import java.util.Optional;
 
 /**
  * Data Prepper sink interface. Sink may publish records to a disk, a file,
@@ -51,6 +53,27 @@ public interface Sink<T extends Record<?>> {
      * @param events list of events used for updating the latency metrics
      */
     default void updateLatencyMetrics(final Collection<T> events) {
+    }
+
+    /**
+     * Indicates if the sink sends events it cannot write to the failure pipeline or to its own DLQ
+     * instead of dropping them.
+     *
+     * @return true if the sink sends failed events to the failure pipeline or to a DLQ
+     * @since 2.18
+     */
+    default boolean handlesFailedEvents() {
+        return false;
+    }
+
+    /**
+     * Returns the longest time the sink may hold an event before it attempts to write it.
+     *
+     * @return the maximum flush delay, or empty if the sink does not hold events
+     * @since 2.18
+     */
+    default Optional<Duration> getMaximumFlushDelay() {
+        return Optional.empty();
     }
 
     /**

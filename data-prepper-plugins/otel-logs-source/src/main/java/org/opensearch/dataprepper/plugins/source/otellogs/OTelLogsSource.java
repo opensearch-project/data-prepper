@@ -23,10 +23,12 @@ import io.opentelemetry.proto.collector.logs.v1.LogsServiceGrpc;
 import org.opensearch.dataprepper.SourceCircuitBreaker;
 import org.opensearch.dataprepper.CircuitBreakerDecoratingHttpService;
 import org.opensearch.dataprepper.GrpcRequestExceptionHandler;
+import org.opensearch.dataprepper.armeria.acknowledgements.RequestAcknowledgementHandler;
 import org.opensearch.dataprepper.armeria.authentication.GrpcAuthenticationProvider;
 import org.opensearch.dataprepper.http.LogThrottlingRejectHandler;
 import org.opensearch.dataprepper.http.LogThrottlingStrategy;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
+import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManager;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPlugin;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPluginConstructor;
 import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
@@ -61,6 +63,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -82,44 +85,67 @@ public class OTelLogsSource implements Source<Record<Object>> {
     private final PluginFactory pluginFactory;
     private final SourceCircuitBreaker sourceCircuitBreaker;
     final Counter requestsTooLargeCounter;
+    private final RequestAcknowledgementHandler requestAcknowledgementHandler;
     private Server server;
+
+    public OTelLogsSource(final OTelLogsSourceConfig oTelLogsSourceConfig,
+                          final PluginMetrics pluginMetrics,
+                          final PluginFactory pluginFactory,
+                          final PipelineDescription pipelineDescription) {
+        this(oTelLogsSourceConfig, pluginMetrics, pluginFactory, new CertificateProviderFactory(oTelLogsSourceConfig),
+                pipelineDescription, null, null);
+    }
 
     @DataPrepperPluginConstructor
     public OTelLogsSource(final OTelLogsSourceConfig oTelLogsSourceConfig,
                           final PluginMetrics pluginMetrics,
                           final PluginFactory pluginFactory,
                           final PipelineDescription pipelineDescription,
+                          final AcknowledgementSetManager acknowledgementSetManager,
                           final CircuitBreaker circuitBreaker) {
         this(oTelLogsSourceConfig, pluginMetrics, pluginFactory, new CertificateProviderFactory(oTelLogsSourceConfig),
-                pipelineDescription, circuitBreaker);
+                pipelineDescription, acknowledgementSetManager, circuitBreaker);
     }
 
-    // Legacy public constructor kept for backwards compatibility with existing unit tests.
-    public OTelLogsSource(final OTelLogsSourceConfig oTelLogsSourceConfig,
-                          final PluginMetrics pluginMetrics,
-                          final PluginFactory pluginFactory,
-                          final PipelineDescription pipelineDescription) {
-        this(oTelLogsSourceConfig, pluginMetrics, pluginFactory, new CertificateProviderFactory(oTelLogsSourceConfig),
-                pipelineDescription, null);
-    }
-
-    // accessible only in the same package for unit test
     OTelLogsSource(final OTelLogsSourceConfig oTelLogsSourceConfig,
                    final PluginMetrics pluginMetrics,
                    final PluginFactory pluginFactory,
                    final CertificateProviderFactory certificateProviderFactory,
                    final PipelineDescription pipelineDescription) {
-        this(oTelLogsSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null);
+        this(oTelLogsSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null, null);
     }
 
-    // accessible only in the same package for unit test - allows passing a CircuitBreaker
     OTelLogsSource(final OTelLogsSourceConfig oTelLogsSourceConfig,
                    final PluginMetrics pluginMetrics,
                    final PluginFactory pluginFactory,
                    final CertificateProviderFactory certificateProviderFactory,
                    final PipelineDescription pipelineDescription,
                    final CircuitBreaker circuitBreaker) {
+        this(oTelLogsSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null, circuitBreaker);
+    }
+
+    OTelLogsSource(final OTelLogsSourceConfig oTelLogsSourceConfig,
+                   final PluginMetrics pluginMetrics,
+                   final PluginFactory pluginFactory,
+                   final CertificateProviderFactory certificateProviderFactory,
+                   final PipelineDescription pipelineDescription,
+                   final AcknowledgementSetManager acknowledgementSetManager) {
+        this(oTelLogsSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription,
+                acknowledgementSetManager, null);
+    }
+
+    OTelLogsSource(final OTelLogsSourceConfig oTelLogsSourceConfig,
+                   final PluginMetrics pluginMetrics,
+                   final PluginFactory pluginFactory,
+                   final CertificateProviderFactory certificateProviderFactory,
+                   final PipelineDescription pipelineDescription,
+                   final AcknowledgementSetManager acknowledgementSetManager,
+                   final CircuitBreaker circuitBreaker) {
         oTelLogsSourceConfig.validateAndInitializeCertAndKeyFileInS3();
+        this.requestAcknowledgementHandler = oTelLogsSourceConfig.isAcknowledgmentsEnabled()
+                ? new RequestAcknowledgementHandler(acknowledgementSetManager,
+                        Duration.ofMillis(oTelLogsSourceConfig.getRequestTimeoutInMillis()), pluginMetrics)
+                : null;
         this.oTelLogsSourceConfig = oTelLogsSourceConfig;
         this.pluginMetrics = pluginMetrics;
         this.certificateProviderFactory = certificateProviderFactory;
@@ -128,6 +154,21 @@ public class OTelLogsSource implements Source<Record<Object>> {
         this.sourceCircuitBreaker = new SourceCircuitBreaker(circuitBreaker);
         this.byteDecoder = new OTelLogsDecoder(oTelLogsSourceConfig.getOutputFormat());
         this.requestsTooLargeCounter = pluginMetrics.counter(HttpExceptionHandler.REQUESTS_TOO_LARGE);
+    }
+
+    @Override
+    public boolean areAcknowledgementsEnabled() {
+        return oTelLogsSourceConfig.isAcknowledgmentsEnabled();
+    }
+
+    @Override
+    public boolean requiresStrictAcknowledgementValidation() {
+        return oTelLogsSourceConfig.isAcknowledgmentsEnabled();
+    }
+
+    @Override
+    public Optional<Duration> getAcknowledgementTimeout() {
+        return Optional.ofNullable(requestAcknowledgementHandler).map(RequestAcknowledgementHandler::getRequestTimeout);
     }
 
     @Override
@@ -227,7 +268,8 @@ public class OTelLogsSource implements Source<Record<Object>> {
         final String path = oTelLogsSourceConfig.getHttpPath().replace("${pipelineName}", pipelineName);
         LOG.info("Configuring HTTP service under {} ", path);
 
-        final ArmeriaHttpService armeriaHttpService = new ArmeriaHttpService(buffer, pluginMetrics, 100, createOtelProtoDecoder());
+        final ArmeriaHttpService armeriaHttpService = new ArmeriaHttpService(buffer, pluginMetrics, 100, createOtelProtoDecoder(),
+                requestAcknowledgementHandler);
         final RetryInfoConfig retryInfo = oTelLogsSourceConfig.getRetryInfo() != null ? oTelLogsSourceConfig.getRetryInfo() : new RetryInfoConfig();
         final HttpExceptionHandler httpExceptionHandler = new HttpExceptionHandler(pluginMetrics, retryInfo.getMinDelay(), retryInfo.getMaxDelay());
 
@@ -264,7 +306,8 @@ public class OTelLogsSource implements Source<Record<Object>> {
                 buffer,
                 circuitBreaker,
                 pluginMetrics,
-                null
+                null,
+                requestAcknowledgementHandler
         );
 
         final List<ServerInterceptor> interceptors = new ArrayList<>();
@@ -322,6 +365,10 @@ public class OTelLogsSource implements Source<Record<Object>> {
     @Override
     public void stop() {
         if (server != null) {
+            if (requestAcknowledgementHandler != null) {
+                requestAcknowledgementHandler.prepareForShutdown();
+                requestAcknowledgementHandler.awaitPendingRequests(Duration.ofMillis(oTelLogsSourceConfig.getRequestTimeoutInMillis()));
+            }
             try {
                 server.stop().get();
             } catch (ExecutionException ex) {

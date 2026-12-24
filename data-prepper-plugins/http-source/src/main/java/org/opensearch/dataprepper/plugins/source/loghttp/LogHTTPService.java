@@ -7,14 +7,18 @@ package org.opensearch.dataprepper.plugins.source.loghttp;
 
 import com.linecorp.armeria.common.AggregatedHttpRequest;
 import com.linecorp.armeria.common.HttpData;
+import com.linecorp.armeria.common.HttpRequest;
 import com.linecorp.armeria.common.HttpResponse;
 import com.linecorp.armeria.common.HttpStatus;
+import com.linecorp.armeria.common.RequestHeaders;
 import com.linecorp.armeria.server.ServiceRequestContext;
 import com.linecorp.armeria.server.annotation.Blocking;
 import com.linecorp.armeria.server.annotation.Post;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.Timer;
+import org.opensearch.dataprepper.armeria.acknowledgements.PendingRequestAcknowledgement;
+import org.opensearch.dataprepper.armeria.acknowledgements.RequestAcknowledgementHandler;
 import org.opensearch.dataprepper.http.codec.JsonCodec;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.buffer.Buffer;
@@ -30,6 +34,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Collections;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -46,6 +53,10 @@ public class LogHTTPService {
     public static final String REQUESTS_OVER_MAXIMUM_SIZE = "requestsOverMaximumSize";
     public static final String PAYLOAD_SIZE = "payloadSize";
     public static final String REQUEST_PROCESS_DURATION = "requestProcessDuration";
+    public static final String REQUESTS_REJECTED_PENDING_ACKNOWLEDGMENTS = "requestsRejectedPendingAcknowledgments";
+    static final int ACKNOWLEDGEMENT_SET_EXPIRY_FACTOR = 2;
+    private static final String PENDING_ACKNOWLEDGMENTS_MESSAGE =
+            "The number of requests waiting for acknowledgments reaches max_pending_requests. Retry the request.";
 
     private static final Logger LOG = LoggerFactory.getLogger(LogHTTPService.class);
 
@@ -64,6 +75,11 @@ public class LogHTTPService {
     private Integer bufferMaxRequestLength;
     private Integer bufferOptimalRequestLength;
     private final HttpHeaderExtractor httpHeaderExtractor;
+    private final RequestAcknowledgementHandler requestAcknowledgementHandler;
+    private final HttpAcknowledgementExceptionHandler acknowledgementExceptionHandler;
+    private final int maxPendingRequests;
+    private final Counter requestsRejectedPendingAcknowledgmentsCounter;
+    private final AtomicInteger unfinishedAcknowledgements = new AtomicInteger();
 
     public LogHTTPService(final int bufferWriteTimeoutInMillis,
                           final Buffer<Record<Log>> buffer,
@@ -71,6 +87,33 @@ public class LogHTTPService {
                           final InputCodec codec,
                           final boolean acceptSingleObject,
                           final HttpHeaderExtractor httpHeaderExtractor) {
+        this(bufferWriteTimeoutInMillis, buffer, pluginMetrics, codec, acceptSingleObject, httpHeaderExtractor, null, null, 0);
+    }
+
+    LogHTTPService(final int bufferWriteTimeoutInMillis,
+                   final Buffer<Record<Log>> buffer,
+                   final PluginMetrics pluginMetrics,
+                   final InputCodec codec,
+                   final HttpHeaderExtractor httpHeaderExtractor,
+                   final RequestAcknowledgementHandler requestAcknowledgementHandler,
+                   final HttpAcknowledgementExceptionHandler acknowledgementExceptionHandler,
+                   final int maxPendingRequests) {
+        this(bufferWriteTimeoutInMillis, buffer, pluginMetrics, codec, false, httpHeaderExtractor, requestAcknowledgementHandler,
+                acknowledgementExceptionHandler, maxPendingRequests);
+    }
+
+    LogHTTPService(final int bufferWriteTimeoutInMillis,
+                   final Buffer<Record<Log>> buffer,
+                   final PluginMetrics pluginMetrics,
+                   final InputCodec codec,
+                   final boolean acceptSingleObject,
+                   final HttpHeaderExtractor httpHeaderExtractor,
+                   final RequestAcknowledgementHandler requestAcknowledgementHandler,
+                   final HttpAcknowledgementExceptionHandler acknowledgementExceptionHandler,
+                   final int maxPendingRequests) {
+        this.requestAcknowledgementHandler = requestAcknowledgementHandler;
+        this.acknowledgementExceptionHandler = acknowledgementExceptionHandler;
+        this.maxPendingRequests = maxPendingRequests;
         this.buffer = buffer;
         this.bufferWriteTimeoutInMillis = bufferWriteTimeoutInMillis;
         this.bufferMaxRequestLength = buffer.getMaxRequestSize().isPresent() ? buffer.getMaxRequestSize().get(): null;
@@ -85,6 +128,7 @@ public class LogHTTPService {
         requestsOverMaximumSizeCounter = pluginMetrics.counter(REQUESTS_OVER_MAXIMUM_SIZE);
         payloadSizeSummary = pluginMetrics.summary(PAYLOAD_SIZE);
         requestProcessDuration = pluginMetrics.timer(REQUEST_PROCESS_DURATION);
+        requestsRejectedPendingAcknowledgmentsCounter = pluginMetrics.counter(REQUESTS_REJECTED_PENDING_ACKNOWLEDGMENTS);
     }
 
     public LogHTTPService(final int bufferWriteTimeoutInMillis,
@@ -111,7 +155,58 @@ public class LogHTTPService {
             return HttpResponse.of(HttpStatus.REQUEST_TIMEOUT);
         }
 
+        if (requestAcknowledgementHandler != null && acknowledgementExceptionHandler != null && !buffer.isByteBuffer()) {
+            return processAcknowledgedRequest(serviceRequestContext, aggregatedHttpRequest,
+                    requestAcknowledgementHandler, acknowledgementExceptionHandler);
+        }
+
         return requestProcessDuration.recordCallable(() -> processRequest(aggregatedHttpRequest));
+    }
+
+    private HttpResponse processAcknowledgedRequest(final ServiceRequestContext serviceRequestContext,
+                                                    final AggregatedHttpRequest aggregatedHttpRequest,
+                                                    final RequestAcknowledgementHandler handler,
+                                                    final HttpAcknowledgementExceptionHandler exceptionHandler) throws Exception {
+        final Timer.Sample sample = Timer.start();
+        serviceRequestContext.log().whenComplete().thenRun(() -> sample.stop(requestProcessDuration));
+        serviceRequestContext.setAttr(HttpAcknowledgementExceptionHandler.REQUEST_ACCEPTED, Boolean.TRUE);
+        handler.rejectIfShuttingDown();
+        if (unfinishedAcknowledgements.incrementAndGet() > maxPendingRequests) {
+            unfinishedAcknowledgements.decrementAndGet();
+            requestsRejectedPendingAcknowledgmentsCounter.increment();
+            return exceptionHandler.retryableResponse(HttpStatus.TOO_MANY_REQUESTS, PENDING_ACKNOWLEDGMENTS_MESSAGE);
+        }
+        final HttpData content = aggregatedHttpRequest.content();
+        final List<Record<Log>> records;
+        final PendingRequestAcknowledgement pendingAcknowledgement;
+        try {
+            records = parseRecords(content, Collections.unmodifiableMap(httpHeaderExtractor.extractHeaders(aggregatedHttpRequest)));
+            pendingAcknowledgement = handler.create(serviceRequestContext, records);
+        } catch (final Exception e) {
+            unfinishedAcknowledgements.decrementAndGet();
+            throw e;
+        }
+        try {
+            writeRecords(records, content);
+        } catch (final Exception e) {
+            pendingAcknowledgement.abandon();
+            unfinishedAcknowledgements.decrementAndGet();
+            throw e;
+        }
+        final CompletableFuture<Void> acknowledged = pendingAcknowledgement.complete();
+        countUntilFinishedOrExpired(acknowledged, serviceRequestContext.requestTimeoutMillis() * ACKNOWLEDGEMENT_SET_EXPIRY_FACTOR);
+        final RequestHeaders requestHeaders = aggregatedHttpRequest.headers();
+        final CompletableFuture<HttpResponse> response = acknowledged.handle((ignored, failure) -> {
+            if (serviceRequestContext.isTimedOut()) {
+                return HttpResponse.of(HttpStatus.REQUEST_TIMEOUT);
+            }
+            if (failure != null) {
+                return exceptionHandler.handleException(serviceRequestContext, HttpRequest.of(requestHeaders), failure);
+            }
+            successRequestsCounter.increment();
+            return HttpResponse.of(HttpStatus.OK);
+        });
+        return HttpResponse.of(response);
     }
 
     HttpResponse processRequest(final AggregatedHttpRequest aggregatedHttpRequest) throws Exception {
@@ -138,51 +233,64 @@ public class LogHTTPService {
                 }
             }
         } else {
-            final List<String> jsonList;
-            final List<Record<Log>> records = new ArrayList<>();
-
-            if (codec != null) {
-                try {
-                    codec.parse(content.toInputStream(), record -> {
-                        records.add(new Record<>((Log) record.getData()));
-                    });
-                } catch (IOException e) {
-                    LOG.error("Failed to parse the request of size {} using specified input codec {} due to: {}", content.length(), codec.getClass(), e.getMessage());
-                    throw new IOException("Bad request data format. ", e.getCause());
-                }
-            } else {
-
-                try {
-                    jsonList = jsonCodec.parse(content);
-                } catch (IOException e) {
-                    LOG.error("Failed to parse the request of size {} due to: {}", content.length(), e.getMessage());
-                    String messageEnd = (acceptSingleObject) ? "array or object." : "array.";
-                    throw new IOException("Bad request data format. Needs to be json " + messageEnd, e.getCause());
-                }
-
-                records.addAll(
-                        jsonList.stream()
-                                .map(this::buildRecordLog)
-                                .collect(Collectors.toList())
-                );
-            }
-
-            if (!extractedHeaders.isEmpty()) {
-                for (Record<Log> record : records) {
-                    record.getData().getMetadata().setAttribute("headers", extractedHeaders);
-                }
-            }
-
-            try {
-                buffer.writeAll(records, bufferWriteTimeoutInMillis);
-            } catch (Exception e) {
-                LOG.error("Failed to write the request of size {} due to: {}", content.length(), e.getMessage());
-                throw e;
-            }
+            writeRecords(parseRecords(content, extractedHeaders), content);
         }
 
         successRequestsCounter.increment();
         return HttpResponse.of(HttpStatus.OK);
+    }
+
+    private void countUntilFinishedOrExpired(final CompletableFuture<Void> acknowledged, final long expiryMillis) {
+        final CompletableFuture<Void> finished = expiryMillis > 0
+                ? acknowledged.copy().orTimeout(expiryMillis, TimeUnit.MILLISECONDS)
+                : acknowledged.copy();
+        finished.whenComplete((ignored, failure) -> unfinishedAcknowledgements.decrementAndGet());
+    }
+
+    private void writeRecords(final List<Record<Log>> records, final HttpData content) throws Exception {
+        try {
+            buffer.writeAll(records, bufferWriteTimeoutInMillis);
+        } catch (final Exception e) {
+            LOG.error("Failed to write the request of size {} due to: {}", content.length(), e.getMessage());
+            throw e;
+        }
+    }
+
+    private List<Record<Log>> parseRecords(final HttpData content, final Map<String, Object> extractedHeaders) throws IOException {
+        final List<String> jsonList;
+        final List<Record<Log>> records = new ArrayList<>();
+        if (codec != null) {
+            try {
+                codec.parse(content.toInputStream(), record -> {
+                    records.add(new Record<>((Log) record.getData()));
+                });
+            } catch (IOException e) {
+                LOG.error("Failed to parse the request of size {} using specified input codec {} due to: {}", content.length(), codec.getClass(), e.getMessage());
+                throw new IOException("Bad request data format. ", e.getCause());
+            }
+        } else {
+
+            try {
+                jsonList = jsonCodec.parse(content);
+            } catch (IOException e) {
+                LOG.error("Failed to parse the request of size {} due to: {}", content.length(), e.getMessage());
+                final String messageEnd = acceptSingleObject ? "array or object." : "array.";
+                throw new IOException("Bad request data format. Needs to be json " + messageEnd, e.getCause());
+            }
+
+            records.addAll(
+                    jsonList.stream()
+                            .map(this::buildRecordLog)
+                            .collect(Collectors.toList())
+            );
+        }
+
+        if (!extractedHeaders.isEmpty()) {
+            for (Record<Log> record : records) {
+                record.getData().getMetadata().setAttribute("headers", extractedHeaders);
+            }
+        }
+        return records;
     }
 
     private void writeChunkedBody(final String chunk) {
