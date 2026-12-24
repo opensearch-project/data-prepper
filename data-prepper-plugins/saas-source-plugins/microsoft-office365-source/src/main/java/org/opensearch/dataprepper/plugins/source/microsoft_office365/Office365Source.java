@@ -18,6 +18,7 @@ import org.opensearch.dataprepper.model.event.Event;
 import org.opensearch.dataprepper.model.plugin.PluginFactory;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.source.Source;
+import org.opensearch.dataprepper.model.source.SourceCompletenessFactory;
 import org.opensearch.dataprepper.plugins.source.microsoft_office365.auth.Office365AuthenticationInterface;
 import org.opensearch.dataprepper.plugins.source.microsoft_office365.service.Office365Service;
 import org.opensearch.dataprepper.plugins.source.microsoft_office365.utils.Constants;
@@ -59,10 +60,12 @@ public class Office365Source extends CrawlerSourcePlugin {
                            final DimensionalTimeSliceCrawler crawler,
                            final PluginExecutorServiceProvider executorServiceProvider,
                            final Office365Service office365Service,
-                           final VendorAPIMetricsRecorder vendorAPIMetricsRecorder) {
+                           final VendorAPIMetricsRecorder vendorAPIMetricsRecorder,
+                           final SourceCompletenessFactory sourceCompletenessFactory) {
         super(PLUGIN_NAME, pluginMetrics, office365SourceConfig, pluginFactory,
                 acknowledgementSetManager, crawler, executorServiceProvider);
         crawler.initialize(Arrays.asList(Constants.CONTENT_TYPES));
+        crawler.enableCompleteness(sourceCompletenessFactory, office365SourceConfig);
         LOG.info("Creating Office365 Source Plugin");
         this.office365SourceConfig = office365SourceConfig;
         this.office365AuthProvider = office365AuthProvider;

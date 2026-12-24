@@ -122,7 +122,10 @@ public class OpenSearchSink extends AbstractSink<Record<Event>> {
   }
 
   @Override
-  public void doInitialize() {
+  public synchronized void doInitialize() {
+    if (initialized) {
+      return;
+    }
     try {
         doInitializeInternal();
     } catch (IOException e) {
@@ -190,6 +193,7 @@ public class OpenSearchSink extends AbstractSink<Record<Event>> {
             openSearchSinkConfig.getIndexConfiguration().getActions(),
             expressionEvaluator);
 
+    final Ingester newIngester;
     final PullIndexingConfig pullIndexingConfig = openSearchSinkConfiguration.getPullIndexing();
     if (pullIndexingConfig != null) {
       final PluginModel engineModel = pullIndexingConfig.getEngine();
@@ -205,18 +209,19 @@ public class OpenSearchSink extends AbstractSink<Record<Event>> {
               openSearchSinkConfig.getIndexConfiguration().getDocumentId(),
               expressionEvaluator);
       final PullIngestionMetrics pullIngestionMetrics = new PullIngestionMetrics(pluginMetrics);
-      ingester = new PullIngester(pullEngine, indexRouter, indexShardProvider, envelopeBuilder, documentIdResolver,
+      newIngester = new PullIngester(pullEngine, indexRouter, indexShardProvider, envelopeBuilder, documentIdResolver,
               openSearchSinkConfig, expressionEvaluator, sinkContext, eventActionResolver, pullIngestionMetrics);
     } else {
-      ingester = new BulkIngester(openSearchSinkConfig, expressionEvaluator, sinkContext,
+      newIngester = new BulkIngester(openSearchSinkConfig, expressionEvaluator, sinkContext,
               pluginMetrics, pipeline, eventActionResolver,
               openSearchClient, () -> openSearchClientRefresher.get(),
               this::getIndexManager, this::getFailurePipeline,
               new CustomDocumentBuilderFactory().create(this.indexType));
     }
 
-    ingester.initialize();
+    newIngester.initialize();
 
+    this.ingester = newIngester;
     this.initialized = true;
     LOG.info("Initialized OpenSearch sink");
   }

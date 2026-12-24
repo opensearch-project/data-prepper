@@ -12,6 +12,7 @@ import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSet;
 import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManager;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Random;
@@ -111,6 +112,31 @@ public class StreamAcknowledgementManagerTest {
         verify(positiveAcknowledgementSets).increment();
         verifyNoInteractions(negativeAcknowledgementSets);
         verify(recordsCheckpointed, atLeastOnce()).increment();
+    }
+
+    @Test
+    public void createAcknowledgementSet_duplicateResumeToken_eachCallbackMarksItsOwnCheckpoint() {
+        streamAckManager = new StreamAcknowledgementManager(acknowledgementSetManager, partitionCheckpoint, timeout, 10, Integer.MAX_VALUE, pluginMetrics);
+        streamAckManager.init(stopWorkerConsumer);
+        final String resumeToken = UUID.randomUUID().toString();
+        final long recordCount = new Random().nextLong();
+        when(acknowledgementSetManager.create(any(Consumer.class), eq(timeout))).thenReturn(acknowledgementSet);
+
+        streamAckManager.createAcknowledgementSet(resumeToken, recordCount);
+        streamAckManager.createAcknowledgementSet(resumeToken, recordCount);
+
+        final ArgumentCaptor<Consumer<Boolean>> argumentCaptor = ArgumentCaptor.forClass(Consumer.class);
+        verify(acknowledgementSetManager, times(2)).create(argumentCaptor.capture(), eq(timeout));
+        final List<Consumer<Boolean>> consumers = argumentCaptor.getAllValues();
+        final List<CheckpointStatus> checkpoints = new ArrayList<>(streamAckManager.getCheckpoints());
+        assertThat(checkpoints.size(), is(2));
+
+        consumers.get(1).accept(true);
+        assertThat(checkpoints.get(0).isPositiveAcknowledgement(), is(false));
+        assertThat(checkpoints.get(1).isPositiveAcknowledgement(), is(true));
+
+        consumers.get(0).accept(true);
+        assertThat(checkpoints.get(0).isPositiveAcknowledgement(), is(true));
     }
 
     @Test
