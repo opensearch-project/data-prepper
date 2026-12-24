@@ -167,7 +167,7 @@ public class ScanObjectWorker implements Runnable {
         this.emptyFolderPartitionRescanDelayed = pluginMetrics.counter(EMPTY_FOLDER_PARTITION_RESCAN_DELAYED);
         this.partitionOwnershipUpdateFailures = pluginMetrics.counter(PARTITION_OWNERSHIP_UPDATE_ERRORS);
         this.sourceCoordinator.initialize();
-        this.partitionKeys = new ArrayList<>();
+        this.partitionKeys = Collections.synchronizedList(new ArrayList<>());
         this.folderPartitioningOptions = s3SourceConfig.getS3ScanScanOptions().getPartitioningOptions();
         this.acknowledgmentSetTimeout = s3SourceConfig.getS3ScanScanOptions().getAcknowledgmentTimeout();
 
@@ -200,7 +200,11 @@ public class ScanObjectWorker implements Runnable {
             }
 
         }
-        for (String partitionKey: partitionKeys) {
+        final List<String> partitionKeysToGiveUp;
+        synchronized (partitionKeys) {
+            partitionKeysToGiveUp = new ArrayList<>(partitionKeys);
+        }
+        for (String partitionKey: partitionKeysToGiveUp) {
             LOG.debug("Scan object worker is stopped, giving up partitions.");
             sourceCoordinator.giveUpPartition(partitionKey);
         }
