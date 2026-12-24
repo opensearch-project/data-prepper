@@ -11,9 +11,13 @@
 package org.opensearch.dataprepper.plugins.source.otellogs.http;
 
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
+import org.opensearch.dataprepper.armeria.acknowledgements.PendingRequestAcknowledgement;
+import org.opensearch.dataprepper.armeria.acknowledgements.RequestAcknowledgementHandler;
 import org.opensearch.dataprepper.exceptions.BadRequestException;
 import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.logging.DataPrepperMarkers;
@@ -48,7 +52,10 @@ public class ArmeriaHttpService {
     private final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder;
     private final Buffer<Record<Object>> buffer;
 
+    private static final CompletableFuture<Void> COMPLETED = CompletableFuture.completedFuture(null);
+
     private final int bufferWriteTimeoutInMillis;
+    private final RequestAcknowledgementHandler requestAcknowledgementHandler;
 
     private final Counter requestsReceivedCounter;
     private final Counter successRequestsCounter;
@@ -61,6 +68,17 @@ public class ArmeriaHttpService {
             final int bufferWriteTimeoutInMillis,
             final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder
     ) {
+        this(buffer, pluginMetrics, bufferWriteTimeoutInMillis, oTelProtoDecoder, null);
+    }
+
+    public ArmeriaHttpService(
+            Buffer<Record<Object>> buffer,
+            final PluginMetrics pluginMetrics,
+            final int bufferWriteTimeoutInMillis,
+            final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder,
+            final RequestAcknowledgementHandler requestAcknowledgementHandler
+    ) {
+        this.requestAcknowledgementHandler = requestAcknowledgementHandler;
         this.buffer = buffer;
         this.oTelProtoDecoder = oTelProtoDecoder;
         this.bufferWriteTimeoutInMillis = bufferWriteTimeoutInMillis;
@@ -75,16 +93,16 @@ public class ArmeriaHttpService {
     @Post("")
     @ConsumesJson
     @ConsumesProtobuf
-    public ExportLogsServiceResponse exportLog(ExportLogsServiceRequest request) {
+    public CompletableFuture<ExportLogsServiceResponse> exportLog(ExportLogsServiceRequest request) {
         requestsReceivedCounter.increment();
         payloadSizeSummary.record(request.getSerializedSize());
 
-        requestProcessDuration.record(() -> processRequest(request));
+        final CompletableFuture<Void> acknowledged = requestProcessDuration.record(() -> processRequest(request));
 
-        return ExportLogsServiceResponse.newBuilder().build();
+        return acknowledged.thenApply(ignored -> ExportLogsServiceResponse.newBuilder().build());
     }
 
-    private void processRequest(final ExportLogsServiceRequest request) {
+    private CompletableFuture<Void> processRequest(final ExportLogsServiceRequest request) {
         final List<OpenTelemetryLog> logs;
 
         try {
@@ -94,17 +112,28 @@ public class ArmeriaHttpService {
             throw new BadRequestException(e.getMessage(), e);
         }
 
+        final boolean byteBuffer = buffer.isByteBuffer();
+        final List<Record<Object>> records = byteBuffer
+                ? Collections.emptyList()
+                : logs.stream().map(log -> new Record<Object>(log)).collect(Collectors.toList());
+        final PendingRequestAcknowledgement pendingAcknowledgement = byteBuffer || requestAcknowledgementHandler == null
+                ? null
+                : requestAcknowledgementHandler.create(ServiceRequestContext.current(), records);
+        final CompletableFuture<Void> acknowledged;
         try {
-            if (buffer.isByteBuffer()) {
+            if (byteBuffer) {
                 buffer.writeBytes(request.toByteArray(), null, bufferWriteTimeoutInMillis, EventType.LOG);
             } else {
-                final List<Record<Object>> records = logs.stream().map(log -> new Record<Object>(log)).collect(Collectors.toList());
                 buffer.writeAll(records, bufferWriteTimeoutInMillis);
             }
+            acknowledged = pendingAcknowledgement == null ? null : pendingAcknowledgement.complete();
         } catch (Exception e) {
+            if (pendingAcknowledgement != null) {
+                pendingAcknowledgement.abandon();
+            }
             if (ServiceRequestContext.current().isTimedOut()) {
                 LOG.warn("Exception writing to buffer but request already timed out.", e);
-                return;
+                return COMPLETED;
             }
 
             LOG.error("Failed to write the request of size {} bytes due to:", request.getSerializedSize(), e);
@@ -113,9 +142,19 @@ public class ArmeriaHttpService {
 
         if (ServiceRequestContext.current().isTimedOut()) {
             LOG.warn("Buffer write completed successfully but request already timed out.");
-            return;
+            return COMPLETED;
+        }
+
+        if (acknowledged != null) {
+            final ServiceRequestContext requestContext = ServiceRequestContext.current();
+            return acknowledged.thenRun(() -> {
+                if (!requestContext.isTimedOut()) {
+                    successRequestsCounter.increment();
+                }
+            });
         }
 
         successRequestsCounter.increment();
+        return COMPLETED;
     }
 }

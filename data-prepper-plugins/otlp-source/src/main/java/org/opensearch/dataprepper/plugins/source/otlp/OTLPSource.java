@@ -29,6 +29,7 @@ import org.opensearch.dataprepper.plugins.server.CreateServer.GRPCServiceConfig;
 import org.opensearch.dataprepper.plugins.server.ServerConfiguration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManager;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPlugin;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPluginConstructor;
 import org.opensearch.dataprepper.model.record.Record;
@@ -38,12 +39,15 @@ import org.opensearch.dataprepper.model.configuration.PluginModel;
 import org.opensearch.dataprepper.model.configuration.PluginSetting;
 import org.opensearch.dataprepper.model.metric.Metric;
 import org.opensearch.dataprepper.model.plugin.PluginFactory;
+import org.opensearch.dataprepper.armeria.acknowledgements.RequestAcknowledgementHandler;
 import org.opensearch.dataprepper.armeria.authentication.GrpcAuthenticationProvider;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 
 @DataPrepperPlugin(name = "otlp", pluginType = Source.class, pluginConfigurationType = OTLPSourceConfig.class)
@@ -58,6 +62,7 @@ public class OTLPSource implements Source<Record<Object>> {
   private final CertificateProviderFactory certificateProviderFactory;
   private final SourceCircuitBreaker sourceCircuitBreaker;
   private final ByteDecoder byteDecoder;
+  private final RequestAcknowledgementHandler requestAcknowledgementHandler;
   private Server server;
 
   @DataPrepperPluginConstructor
@@ -65,25 +70,54 @@ public class OTLPSource implements Source<Record<Object>> {
       final PluginMetrics pluginMetrics,
       final PluginFactory pluginFactory,
       final PipelineDescription pipelineDescription,
+      final AcknowledgementSetManager acknowledgementSetManager,
       final CircuitBreaker circuitBreaker) {
     this(otlpSourceConfig, pluginMetrics, pluginFactory,
-        new CertificateProviderFactory(otlpSourceConfig), pipelineDescription, circuitBreaker);
+        new CertificateProviderFactory(otlpSourceConfig), pipelineDescription, acknowledgementSetManager, circuitBreaker);
   }
 
   public OTLPSource(final OTLPSourceConfig otlpSourceConfig,
       final PluginMetrics pluginMetrics,
       final PluginFactory pluginFactory,
       final PipelineDescription pipelineDescription) {
-    this(otlpSourceConfig, pluginMetrics, pluginFactory, pipelineDescription, null);
+    this(otlpSourceConfig, pluginMetrics, pluginFactory,
+        new CertificateProviderFactory(otlpSourceConfig), pipelineDescription, null, null);
   }
 
-  // accessible only in the same package for unit test
+  public OTLPSource(final OTLPSourceConfig otlpSourceConfig,
+      final PluginMetrics pluginMetrics,
+      final PluginFactory pluginFactory,
+      final PipelineDescription pipelineDescription,
+      final CircuitBreaker circuitBreaker) {
+    this(otlpSourceConfig, pluginMetrics, pluginFactory,
+        new CertificateProviderFactory(otlpSourceConfig), pipelineDescription, null, circuitBreaker);
+  }
+
   OTLPSource(final OTLPSourceConfig otlpSourceConfig,
       final PluginMetrics pluginMetrics,
       final PluginFactory pluginFactory,
       final CertificateProviderFactory certificateProviderFactory,
       final PipelineDescription pipelineDescription) {
-    this(otlpSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null);
+    this(otlpSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null, null);
+  }
+
+  OTLPSource(final OTLPSourceConfig otlpSourceConfig,
+      final PluginMetrics pluginMetrics,
+      final PluginFactory pluginFactory,
+      final CertificateProviderFactory certificateProviderFactory,
+      final PipelineDescription pipelineDescription,
+      final CircuitBreaker circuitBreaker) {
+    this(otlpSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null, circuitBreaker);
+  }
+
+  OTLPSource(final OTLPSourceConfig otlpSourceConfig,
+      final PluginMetrics pluginMetrics,
+      final PluginFactory pluginFactory,
+      final CertificateProviderFactory certificateProviderFactory,
+      final PipelineDescription pipelineDescription,
+      final AcknowledgementSetManager acknowledgementSetManager) {
+    this(otlpSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription,
+        acknowledgementSetManager, null);
   }
 
   // accessible only in the same package for unit test
@@ -92,8 +126,13 @@ public class OTLPSource implements Source<Record<Object>> {
       final PluginFactory pluginFactory,
       final CertificateProviderFactory certificateProviderFactory,
       final PipelineDescription pipelineDescription,
+      final AcknowledgementSetManager acknowledgementSetManager,
       final CircuitBreaker circuitBreaker) {
     otlpSourceConfig.validateAndInitializeCertAndKeyFileInS3();
+    this.requestAcknowledgementHandler = otlpSourceConfig.isAcknowledgmentsEnabled()
+        ? new RequestAcknowledgementHandler(acknowledgementSetManager,
+            Duration.ofMillis(otlpSourceConfig.getRequestTimeoutInMillis()), pluginMetrics)
+                : null;
     this.otlpSourceConfig = otlpSourceConfig;
     this.pluginMetrics = pluginMetrics;
     this.certificateProviderFactory = certificateProviderFactory;
@@ -112,6 +151,21 @@ public class OTLPSource implements Source<Record<Object>> {
   }
 
   @Override
+  public boolean areAcknowledgementsEnabled() {
+    return otlpSourceConfig.isAcknowledgmentsEnabled();
+  }
+
+  @Override
+  public boolean requiresStrictAcknowledgementValidation() {
+    return otlpSourceConfig.isAcknowledgmentsEnabled();
+  }
+
+  @Override
+  public Optional<Duration> getAcknowledgementTimeout() {
+    return Optional.ofNullable(requestAcknowledgementHandler).map(RequestAcknowledgementHandler::getRequestTimeout);
+  }
+
+  @Override
   public void start(Buffer<Record<Object>> buffer) {
     if (buffer == null) {
       throw new IllegalStateException("Buffer provided is null");
@@ -125,17 +179,17 @@ public class OTLPSource implements Source<Record<Object>> {
       final OTelLogsGrpcService oTelLogsGrpcService = new OTelLogsGrpcService(
           (int) (otlpSourceConfig.getRequestTimeoutInMillis() * 0.8),
           otlpSourceConfig.getLogsOutputFormat() == OTelOutputFormat.OPENSEARCH ? new OTelProtoOpensearchCodec.OTelProtoDecoder() : new OTelProtoStandardCodec.OTelProtoDecoder(),
-          buffer, circuitBreaker, pluginMetrics, "otlp.logs");
+          buffer, circuitBreaker, pluginMetrics, "otlp.logs", requestAcknowledgementHandler);
 
       final OTelMetricsGrpcService oTelMetricsGrpcService = new OTelMetricsGrpcService(
           (int) (otlpSourceConfig.getRequestTimeoutInMillis() * 0.8),
           otlpSourceConfig.getMetricsOutputFormat() == OTelOutputFormat.OPENSEARCH ? new OTelProtoOpensearchCodec.OTelProtoDecoder() : new OTelProtoStandardCodec.OTelProtoDecoder(),
-          metricBuffer, circuitBreaker, null, pluginMetrics, "otlp.metrics");
+          metricBuffer, circuitBreaker, null, pluginMetrics, "otlp.metrics", requestAcknowledgementHandler);
 
       final OTelTraceGrpcService oTelTraceGrpcService = new OTelTraceGrpcService(
           (int) (otlpSourceConfig.getRequestTimeoutInMillis() * 0.8),
           otlpSourceConfig.getTracesOutputFormat() == OTelOutputFormat.OPENSEARCH ? new OTelProtoOpensearchCodec.OTelProtoDecoder() : new OTelProtoStandardCodec.OTelProtoDecoder(),
-          buffer, circuitBreaker, pluginMetrics, "otlp.traces", false);
+          buffer, circuitBreaker, pluginMetrics, "otlp.traces", false, requestAcknowledgementHandler);
 
       ServerConfiguration serverConfiguration = ConvertConfiguration.convertConfiguration(otlpSourceConfig);
       CreateServer createServer = new CreateServer(serverConfiguration, LOG, pluginMetrics, "otlp", pipelineName);
@@ -175,6 +229,10 @@ public class OTLPSource implements Source<Record<Object>> {
   @Override
   public void stop() {
     if (server != null) {
+      if (requestAcknowledgementHandler != null) {
+        requestAcknowledgementHandler.prepareForShutdown();
+        requestAcknowledgementHandler.awaitPendingRequests(Duration.ofMillis(otlpSourceConfig.getRequestTimeoutInMillis()));
+      }
       try {
         server.stop().get();
       } catch (ExecutionException ex) {

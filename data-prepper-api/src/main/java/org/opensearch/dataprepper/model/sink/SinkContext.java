@@ -12,6 +12,8 @@ package org.opensearch.dataprepper.model.sink;
 import org.opensearch.dataprepper.model.pipeline.HeadlessPipeline;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.event.Event;
+import org.opensearch.dataprepper.model.event.InternalEventHandle;
+import org.opensearch.dataprepper.model.event.EventHandle;
 import org.opensearch.dataprepper.model.event.EventMetadata;
 
 import java.util.Collection;
@@ -98,6 +100,14 @@ public class SinkContext {
             }
         });
 
+        for (int extraTarget = 1; extraTarget < forwardToPipelines.size(); extraTarget++) {
+            records.forEach(record -> {
+                final EventHandle eventHandle = record.getData().getEventHandle();
+                if (eventHandle instanceof InternalEventHandle) {
+                    ((InternalEventHandle) eventHandle).acquireReference();
+                }
+            });
+        }
         for (Map.Entry<String, HeadlessPipeline> entry: forwardToPipelines.entrySet()) {
             entry.getValue().sendEvents(records);
         }

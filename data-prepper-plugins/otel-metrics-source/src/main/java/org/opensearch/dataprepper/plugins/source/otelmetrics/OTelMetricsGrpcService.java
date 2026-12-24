@@ -14,7 +14,10 @@ import io.micrometer.core.instrument.Timer;
 import io.opentelemetry.proto.collector.metrics.v1.ExportMetricsServiceRequest;
 import io.opentelemetry.proto.collector.metrics.v1.ExportMetricsServiceResponse;
 import io.opentelemetry.proto.collector.metrics.v1.MetricsServiceGrpc;
+import org.opensearch.dataprepper.armeria.acknowledgements.PendingRequestAcknowledgement;
+import org.opensearch.dataprepper.armeria.acknowledgements.RequestAcknowledgementHandler;
 import org.opensearch.dataprepper.exceptions.BufferWriteException;
+import org.opensearch.dataprepper.exceptions.SourceShuttingDownException;
 import org.opensearch.dataprepper.exceptions.RequestCancelledException;
 import static org.opensearch.dataprepper.plugins.otel.codec.OTelProtoCodec.DEFAULT_EXPONENTIAL_HISTOGRAM_MAX_ALLOWED_SCALE;
 import org.opensearch.dataprepper.plugins.otel.codec.OTelProtoCodec;
@@ -32,6 +35,7 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -46,6 +50,7 @@ public class OTelMetricsGrpcService extends MetricsServiceGrpc.MetricsServiceImp
     public static final String REQUEST_PROCESS_DURATION = "requestProcessDuration";
 
     private final int bufferWriteTimeoutInMillis;
+    private final RequestAcknowledgementHandler requestAcknowledgementHandler;
     private final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder;
     private final Buffer<Record<? extends Metric>> buffer;
     private final CircuitBreaker circuitBreaker;
@@ -65,6 +70,19 @@ public class OTelMetricsGrpcService extends MetricsServiceGrpc.MetricsServiceImp
                                   final Set<String> bufferPartitionKeys,
                                   final PluginMetrics pluginMetrics,
                                   final String metricsPrefix) {
+        this(bufferWriteTimeoutInMillis, oTelProtoDecoder, buffer, circuitBreaker, bufferPartitionKeys, pluginMetrics, metricsPrefix,
+                null);
+    }
+
+    public OTelMetricsGrpcService(int bufferWriteTimeoutInMillis,
+                                  final OTelProtoCodec.OTelProtoDecoder oTelProtoDecoder,
+                                  Buffer<Record<? extends Metric>> buffer,
+                                  final CircuitBreaker circuitBreaker,
+                                  final Set<String> bufferPartitionKeys,
+                                  final PluginMetrics pluginMetrics,
+                                  final String metricsPrefix,
+                                  final RequestAcknowledgementHandler requestAcknowledgementHandler) {
+        this.requestAcknowledgementHandler = requestAcknowledgementHandler;
         this.bufferWriteTimeoutInMillis = bufferWriteTimeoutInMillis;
         this.buffer = buffer;
         this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
@@ -110,6 +128,8 @@ public class OTelMetricsGrpcService extends MetricsServiceGrpc.MetricsServiceImp
             throw new BufferWriteException("Circuit breaker is open.", new TimeoutException("Circuit breaker is open."));
         }
 
+        final ServiceRequestContext requestContext = ServiceRequestContext.current();
+        CompletableFuture<Void> acknowledged = null;
         try {
             if (buffer.isByteBuffer()) {
                 if (bufferPartitionKeys != null && !bufferPartitionKeys.isEmpty()) {
@@ -126,10 +146,23 @@ public class OTelMetricsGrpcService extends MetricsServiceGrpc.MetricsServiceImp
 
                 AtomicInteger droppedCounter = new AtomicInteger(0);
                 metrics = oTelProtoDecoder.parseExportMetricsServiceRequest(request, droppedCounter, DEFAULT_EXPONENTIAL_HISTOGRAM_MAX_ALLOWED_SCALE, Instant.now(), true, true, true);
+                final PendingRequestAcknowledgement pendingAcknowledgement = requestAcknowledgementHandler == null
+                        ? null
+                        : requestAcknowledgementHandler.create(requestContext, metrics);
                 recordsDroppedCounter.increment(droppedCounter.get());
                 recordsCreatedCounter.increment(metrics.size());
-                buffer.writeAll(metrics, bufferWriteTimeoutInMillis);
+                try {
+                    buffer.writeAll(metrics, bufferWriteTimeoutInMillis);
+                } catch (final Exception e) {
+                    if (pendingAcknowledgement != null) {
+                        pendingAcknowledgement.abandon();
+                    }
+                    throw e;
+                }
+                acknowledged = pendingAcknowledgement == null ? null : pendingAcknowledgement.complete();
             }
+        } catch (final SourceShuttingDownException e) {
+            throw e;
         } catch (Exception e) {
             if (ServiceRequestContext.current().isTimedOut()) {
                 LOG.warn("Exception writing to buffer but request already timed out.", e);
@@ -142,6 +175,12 @@ public class OTelMetricsGrpcService extends MetricsServiceGrpc.MetricsServiceImp
 
         if (ServiceRequestContext.current().isTimedOut()) {
             LOG.warn("Buffer write completed successfully but request already timed out.");
+            return;
+        }
+
+        if (acknowledged != null) {
+            requestAcknowledgementHandler.respondWhenAcknowledged(acknowledged, requestContext, responseObserver,
+                    ExportMetricsServiceResponse.newBuilder().build(), successRequestsCounter::increment);
             return;
         }
 

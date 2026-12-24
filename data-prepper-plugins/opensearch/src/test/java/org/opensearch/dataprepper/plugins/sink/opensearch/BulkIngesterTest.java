@@ -618,6 +618,42 @@ public class BulkIngesterTest {
     }
 
     @Test
+    void logFailureForDlqObjects_releases_false_when_failurePipeline_gets_object_without_event() throws Exception {
+        final BulkIngester objectUnderTest = createObjectUnderTest();
+        final HeadlessPipeline failurePipeline = mock(HeadlessPipeline.class);
+        final DlqObject dlqObject = mock(DlqObject.class);
+        when(dlqObject.getEvent()).thenReturn(null);
+
+        invokeLogFailureForDlqObjects(objectUnderTest, failurePipeline, List.of(dlqObject), null);
+
+        verify(dlqObject).releaseEventHandle(false);
+        verify(failurePipeline).sendEvents(List.of());
+    }
+
+    @Test
+    void output_with_unknown_action_releases_event_handle_as_failed() throws IOException {
+        final EventHandle eventHandle = mock(EventHandle.class);
+        final Event event = JacksonEvent.builder()
+                .withEventType("event")
+                .withData(Map.of("message", UUID.randomUUID().toString()))
+                .withEventHandle(eventHandle)
+                .build();
+        final String index = UUID.randomUUID().toString();
+        final String action = UUID.randomUUID().toString();
+
+        final BulkIngester objectUnderTest = createObjectUnderTest();
+        initializeIngester(objectUnderTest);
+        when(indexManager.getIndexName(anyString())).thenReturn(index);
+        when(eventActionResolver.resolveAction(event, index)).thenReturn(action);
+        when(eventActionResolver.isValidAction(action)).thenReturn(false);
+
+        objectUnderTest.output(List.of(new Record<>(event)));
+
+        verify(invalidActionErrorsCounter).increment();
+        verify(eventHandle).release(false);
+    }
+
+    @Test
     void initialize_sets_up_time_series_support_when_serverless() throws Exception {
         final BulkIngester objectUnderTest = createObjectUnderTest();
         initializeIngester(objectUnderTest, true);

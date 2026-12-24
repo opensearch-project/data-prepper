@@ -13,6 +13,8 @@ import io.opentelemetry.proto.collector.metrics.v1.MetricsServiceGrpc;
 import org.opensearch.dataprepper.SourceCircuitBreaker;
 import org.opensearch.dataprepper.armeria.authentication.GrpcAuthenticationProvider;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
+import org.opensearch.dataprepper.armeria.acknowledgements.RequestAcknowledgementHandler;
+import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManager;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPlugin;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPluginConstructor;
 import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
@@ -36,7 +38,9 @@ import org.opensearch.dataprepper.plugins.source.otelmetrics.certificate.Certifi
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.Collections;
+import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 
 @DataPrepperPlugin(name = "otlp_metrics",
@@ -52,46 +56,69 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
     private final PluginMetrics pluginMetrics;
     private final GrpcAuthenticationProvider authenticationProvider;
     private final CertificateProviderFactory certificateProviderFactory;
+    private final RequestAcknowledgementHandler requestAcknowledgementHandler;
     private final SourceCircuitBreaker sourceCircuitBreaker;
     private final ByteDecoder byteDecoder;
     private Server server;
+
+    public OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig,
+                             final PluginMetrics pluginMetrics,
+                             final PluginFactory pluginFactory,
+                             final PipelineDescription pipelineDescription) {
+        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory,
+                new CertificateProviderFactory(oTelMetricsSourceConfig), pipelineDescription, null, null);
+    }
 
     @DataPrepperPluginConstructor
     public OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig,
                              final PluginMetrics pluginMetrics,
                              final PluginFactory pluginFactory,
                              final PipelineDescription pipelineDescription,
+                             final AcknowledgementSetManager acknowledgementSetManager,
                              final CircuitBreaker circuitBreaker) {
         this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory,
-                new CertificateProviderFactory(oTelMetricsSourceConfig), pipelineDescription, circuitBreaker);
+                new CertificateProviderFactory(oTelMetricsSourceConfig), pipelineDescription, acknowledgementSetManager, circuitBreaker);
     }
 
-    // Legacy public constructor kept for backwards compatibility with existing unit tests.
-    public OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig,
-                             final PluginMetrics pluginMetrics,
-                             final PluginFactory pluginFactory,
-                             final PipelineDescription pipelineDescription) {
-        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory,
-                new CertificateProviderFactory(oTelMetricsSourceConfig), pipelineDescription, null);
-    }
-
-    // accessible only in the same package for unit test
     OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig,
                       final PluginMetrics pluginMetrics,
                       final PluginFactory pluginFactory,
                       final CertificateProviderFactory certificateProviderFactory,
                       final PipelineDescription pipelineDescription) {
-        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null);
+        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null, null);
     }
 
-    // accessible only in the same package for unit test - allows passing a CircuitBreaker
     OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig,
                       final PluginMetrics pluginMetrics,
                       final PluginFactory pluginFactory,
                       final CertificateProviderFactory certificateProviderFactory,
                       final PipelineDescription pipelineDescription,
                       final CircuitBreaker circuitBreaker) {
+        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription, null, circuitBreaker);
+    }
+
+    OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig,
+                      final PluginMetrics pluginMetrics,
+                      final PluginFactory pluginFactory,
+                      final CertificateProviderFactory certificateProviderFactory,
+                      final PipelineDescription pipelineDescription,
+                      final AcknowledgementSetManager acknowledgementSetManager) {
+        this(oTelMetricsSourceConfig, pluginMetrics, pluginFactory, certificateProviderFactory, pipelineDescription,
+                acknowledgementSetManager, null);
+    }
+
+    OTelMetricsSource(final OTelMetricsSourceConfig oTelMetricsSourceConfig,
+                      final PluginMetrics pluginMetrics,
+                      final PluginFactory pluginFactory,
+                      final CertificateProviderFactory certificateProviderFactory,
+                      final PipelineDescription pipelineDescription,
+                      final AcknowledgementSetManager acknowledgementSetManager,
+                      final CircuitBreaker circuitBreaker) {
         oTelMetricsSourceConfig.validateAndInitializeCertAndKeyFileInS3();
+        this.requestAcknowledgementHandler = oTelMetricsSourceConfig.isAcknowledgmentsEnabled()
+                ? new RequestAcknowledgementHandler(acknowledgementSetManager,
+                        Duration.ofMillis(oTelMetricsSourceConfig.getRequestTimeoutInMillis()), pluginMetrics)
+                : null;
         this.oTelMetricsSourceConfig = oTelMetricsSourceConfig;
         this.pluginMetrics = pluginMetrics;
         this.certificateProviderFactory = certificateProviderFactory;
@@ -99,6 +126,21 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
         this.authenticationProvider = createAuthenticationProvider(pluginFactory);
         this.sourceCircuitBreaker = new SourceCircuitBreaker(circuitBreaker);
         this.byteDecoder = new OTelMetricDecoder(oTelMetricsSourceConfig.getOutputFormat());
+    }
+
+    @Override
+    public boolean areAcknowledgementsEnabled() {
+        return oTelMetricsSourceConfig.isAcknowledgmentsEnabled();
+    }
+
+    @Override
+    public boolean requiresStrictAcknowledgementValidation() {
+        return oTelMetricsSourceConfig.isAcknowledgmentsEnabled();
+    }
+
+    @Override
+    public Optional<Duration> getAcknowledgementTimeout() {
+        return Optional.ofNullable(requestAcknowledgementHandler).map(RequestAcknowledgementHandler::getRequestTimeout);
     }
 
     @Override
@@ -123,7 +165,8 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
                     circuitBreaker,
                     oTelMetricsSourceConfig.getBufferPartitionKeys(),
                     pluginMetrics,
-                    null
+                    null,
+                    requestAcknowledgementHandler
             );
 
             ServerConfiguration serverConfiguration = ConvertConfiguration.convertConfiguration(oTelMetricsSourceConfig);
@@ -160,6 +203,10 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
     @Override
     public void stop() {
         if (server != null) {
+            if (requestAcknowledgementHandler != null) {
+                requestAcknowledgementHandler.prepareForShutdown();
+                requestAcknowledgementHandler.awaitPendingRequests(Duration.ofMillis(oTelMetricsSourceConfig.getRequestTimeoutInMillis()));
+            }
             try {
                 server.stop().get();
             } catch (ExecutionException ex) {
