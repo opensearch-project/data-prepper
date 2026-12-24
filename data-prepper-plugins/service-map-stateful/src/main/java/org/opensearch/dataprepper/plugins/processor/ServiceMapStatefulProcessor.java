@@ -23,22 +23,28 @@ import com.google.common.collect.Sets;
 import com.google.common.primitives.SignedBytes;
 import org.apache.commons.codec.binary.Hex;
 import org.opensearch.dataprepper.plugins.processor.state.MapDbProcessorState;
+import org.opensearch.dataprepper.plugins.processor.state.WindowAcknowledgements;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.Serializable;
 import java.time.Clock;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 @SingleThread
@@ -57,7 +63,9 @@ public class ServiceMapStatefulProcessor extends AbstractProcessor<Record<Event>
     private static final String EVENT_TYPE = "event";
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final Collection<Record<Event>> EMPTY_COLLECTION = Collections.emptySet();
+    private static final Duration SHUTDOWN_BARRIER_TIMEOUT = Duration.ofSeconds(10);
     private static final Integer TO_MILLIS = 1_000;
+    private static final int LIVE_WINDOWS = 2;
 
     // TODO: This should not be tracked in this class, move it up to the creator
     private static final AtomicInteger processorsCreated = new AtomicInteger(0);
@@ -71,6 +79,10 @@ public class ServiceMapStatefulProcessor extends AbstractProcessor<Record<Event>
     private static volatile MapDbProcessorState<String> currentTraceGroupWindow;
     private static volatile Set<ServiceNodeData> previousIsolatedServiceNodes;
     private static volatile Set<ServiceNodeData> currentIsolatedServiceNodes;
+    private static volatile WindowAcknowledgements windowAcknowledgements;
+    private static volatile boolean shutdownRequested;
+    private static volatile boolean shutdownEvaluationAbandoned;
+    private static volatile Duration shutdownBarrierTimeout;
     //TODO: Consider keeping this state in a db
     private static final Set<ServiceMapRelationship> RELATIONSHIP_STATE = Sets.newConcurrentHashSet();
     private static File dbPath;
@@ -111,6 +123,10 @@ public class ServiceMapStatefulProcessor extends AbstractProcessor<Record<Event>
             previousTraceGroupWindow = new MapDbProcessorState<>(dbPath, getNewTraceDbName() + EMPTY_SUFFIX, processWorkers);
             currentIsolatedServiceNodes = Sets.newConcurrentHashSet();
             previousIsolatedServiceNodes = Sets.newConcurrentHashSet();
+            windowAcknowledgements = new WindowAcknowledgements(LIVE_WINDOWS);
+            shutdownRequested = false;
+            shutdownEvaluationAbandoned = false;
+            shutdownBarrierTimeout = SHUTDOWN_BARRIER_TIMEOUT;
 
             allThreadsCyclicBarrier = new CyclicBarrier(processWorkers);
         }
@@ -147,18 +163,34 @@ public class ServiceMapStatefulProcessor extends AbstractProcessor<Record<Event>
      */
     @Override
     public Collection<Record<Event>> doExecute(Collection<Record<Event>> records) {
-        final Collection<Record<Event>> relationships = windowDurationHasPassed() ? evaluateEdges() : EMPTY_COLLECTION;
+        final Collection<Record<Event>> relationships;
+        try {
+            relationships = windowDurationHasPassed() ? evaluateEdges() : EMPTY_COLLECTION;
+        } catch (final RuntimeException e) {
+            records.forEach(record -> windowAcknowledgements.releaseAsFailed(record.getData()));
+            throw e;
+        }
         final Map<byte[], ServiceMapStateData> batchStateData = new TreeMap<>(SignedBytes.lexicographicalComparator());
-        records.forEach(i -> processSpan((Span) i.getData(), batchStateData));
+        final Map<byte[], String> batchTraceGroups = new TreeMap<>(SignedBytes.lexicographicalComparator());
+        final List<Event> acceptedSpans = new ArrayList<>();
+        records.forEach(i -> {
+            if (processSpan((Span) i.getData(), batchStateData, batchTraceGroups)) {
+                acceptedSpans.add(i.getData());
+            }
+        });
         try {
             currentWindow.putAll(batchStateData);
+            currentTraceGroupWindow.putAll(batchTraceGroups);
+            acceptedSpans.forEach(windowAcknowledgements::attachToNewestWindow);
         } catch (RuntimeException e) {
             LOG.error("Caught exception trying to put batch state data", e);
+            acceptedSpans.forEach(windowAcknowledgements::releaseAsFailed);
         }
         return relationships;
     }
 
-    private void processSpan(final Span span, final Map<byte[], ServiceMapStateData> batchStateData) {
+    private boolean processSpan(final Span span, final Map<byte[], ServiceMapStateData> batchStateData,
+                                final Map<byte[], String> batchTraceGroups) {
         if (span.getServiceName() != null) {
             final String serviceName = span.getServiceName();
             final String spanId = span.getSpanId();
@@ -170,7 +202,7 @@ public class ServiceMapStatefulProcessor extends AbstractProcessor<Record<Event>
                 traceId = Hex.decodeHex(span.getTraceId());
             } catch (DecoderException e) {
                 LOG.error("Caught DecoderException when decoding the traceId.", e);
-                return;
+                return false;
             }
             currentIsolatedServiceNodes.add(new ServiceNodeData(traceId, serviceName));
             try {
@@ -186,13 +218,11 @@ public class ServiceMapStatefulProcessor extends AbstractProcessor<Record<Event>
                 LOG.error("Caught exception trying to put service map state data into batch", e);
             }
             if (parentSpanId.isEmpty()) {
-                try {
-                    currentTraceGroupWindow.put(traceId, span.getName());
-                } catch (Exception e) {
-                    LOG.error("Caught exception trying to put trace group name", e);
-                }
+                batchTraceGroups.put(traceId, span.getName());
             }
+            return true;
         }
+        return false;
     }
 
     /**
@@ -202,18 +232,24 @@ public class ServiceMapStatefulProcessor extends AbstractProcessor<Record<Event>
      */
     private Collection<Record<Event>> evaluateEdges() {
         LOG.debug("Evaluating service map edges");
+        final Collection<Record<Event>> serviceDependencyRecords = new HashSet<>();
         try {
-            final Collection<Record<Event>> serviceDependencyRecords = new HashSet<>();
-
             serviceDependencyRecords.addAll(iterateProcessorState(previousWindow));
             serviceDependencyRecords.addAll(iterateProcessorState(currentWindow));
             LOG.debug("Done evaluating service map edges");
+            if (!isMasterInstance()) {
+                windowAcknowledgements.holdUntilReleased(serviceDependencyRecords);
+            }
 
             // Wait for all workers before rotating windows
-            allThreadsCyclicBarrier.await();
+            if (!awaitAllWorkersForEvaluation()) {
+                windowAcknowledgements.releaseEmittedAsFailed(serviceDependencyRecords);
+                return EMPTY_COLLECTION;
+            }
 
             if (isMasterInstance()) {
                 processIsolatedServiceMapNodes(serviceDependencyRecords);
+                windowAcknowledgements.holdUntilReleased(serviceDependencyRecords);
                 rotateWindows();
             }
 
@@ -222,8 +258,39 @@ public class ServiceMapStatefulProcessor extends AbstractProcessor<Record<Event>
 
             return serviceDependencyRecords;
         } catch (InterruptedException | BrokenBarrierException e) {
+            windowAcknowledgements.releaseEmittedAsFailed(serviceDependencyRecords);
             throw new RuntimeException(e);
+        } catch (final RuntimeException e) {
+            windowAcknowledgements.releaseEmittedAsFailed(serviceDependencyRecords);
+            throw e;
         }
+    }
+
+    private boolean awaitAllWorkersForEvaluation() throws InterruptedException, BrokenBarrierException {
+        if (!shutdownRequested) {
+            try {
+                allThreadsCyclicBarrier.await();
+                return true;
+            } catch (final BrokenBarrierException e) {
+                if (!shutdownRequested) {
+                    throw e;
+                }
+                return abandonShutdownEvaluation();
+            }
+        }
+        try {
+            allThreadsCyclicBarrier.await(shutdownBarrierTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            return true;
+        } catch (final TimeoutException | BrokenBarrierException e) {
+            return abandonShutdownEvaluation();
+        }
+    }
+
+    private boolean abandonShutdownEvaluation() {
+        LOG.warn("Not every worker reached the service map evaluation during shutdown within {}; " +
+                "releasing the unevaluated spans as failed", shutdownBarrierTimeout);
+        shutdownEvaluationAbandoned = true;
+        return false;
     }
 
     private Collection<Record<Event>> iterateProcessorState(final MapDbProcessorState<ServiceMapStateData> processorState) {
@@ -276,6 +343,11 @@ public class ServiceMapStatefulProcessor extends AbstractProcessor<Record<Event>
                         .withEventType(EVENT_TYPE)
                         .withData(serviceMapRelationship)
                         .build();
+                destinationRelationshipEvent.getEventHandle().onRelease((eventHandle, result) -> {
+                    if (!result) {
+                        RELATIONSHIP_STATE.remove(serviceMapRelationship);
+                    }
+                });
                 serviceDependencyRecords.add(new Record<>(destinationRelationshipEvent));
                 RELATIONSHIP_STATE.add(serviceMapRelationship);
             } catch (Exception e) {
@@ -303,22 +375,27 @@ public class ServiceMapStatefulProcessor extends AbstractProcessor<Record<Event>
 
     @Override
     public void prepareForShutdown() {
-        previousTimestamp = 0L;
+        shutdownRequested = true;
     }
 
     @Override
     public boolean isReadyForShutdown() {
-        return currentWindow.size() == 0;
+        return shutdownEvaluationAbandoned || everySpanEvaluated();
     }
 
     @Override
     public void shutdown() {
+        windowAcknowledgements.releaseAll(everySpanEvaluated());
         previousWindow.delete();
         currentWindow.delete();
         previousTraceGroupWindow.delete();
         currentTraceGroupWindow.delete();
         previousIsolatedServiceNodes.clear();
         currentIsolatedServiceNodes.clear();
+    }
+
+    private static boolean everySpanEvaluated() {
+        return currentWindow.size() == 0 && previousIsolatedServiceNodes.isEmpty();
     }
 
     private void processIsolatedServiceMapNodes(final Collection<Record<Event>> serviceDependencyRecords) {
@@ -355,6 +432,8 @@ public class ServiceMapStatefulProcessor extends AbstractProcessor<Record<Event>
         previousIsolatedServiceNodes = currentIsolatedServiceNodes;
         currentIsolatedServiceNodes = tempNodesWindow;
         currentIsolatedServiceNodes.clear();
+
+        windowAcknowledgements.rotate();
 
         previousTimestamp = clock.millis();
         LOG.debug("Done rotating service map windows");
@@ -403,7 +482,10 @@ public class ServiceMapStatefulProcessor extends AbstractProcessor<Record<Event>
      * @return Boolean indicating whether the window duration has lapsed
      */
     private boolean windowDurationHasPassed() {
-        if ((clock.millis() - previousTimestamp) >= windowDurationMillis) {
+        if (shutdownEvaluationAbandoned) {
+            return false;
+        }
+        if ((shutdownRequested && !everySpanEvaluated()) || (clock.millis() - previousTimestamp) >= windowDurationMillis) {
             return true;
         }
         return false;

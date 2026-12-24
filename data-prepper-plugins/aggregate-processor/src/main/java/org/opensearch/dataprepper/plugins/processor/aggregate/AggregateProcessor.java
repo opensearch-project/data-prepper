@@ -16,6 +16,7 @@ import org.opensearch.dataprepper.model.annotations.DataPrepperPluginConstructor
 import org.opensearch.dataprepper.model.configuration.PluginModel;
 import org.opensearch.dataprepper.model.configuration.PluginSetting;
 import org.opensearch.dataprepper.model.event.Event;
+import org.opensearch.dataprepper.model.event.EventHandle;
 import org.opensearch.dataprepper.model.peerforwarder.RequiresPeerForwarding;
 import org.opensearch.dataprepper.model.plugin.InvalidPluginConfigurationException;
 import org.opensearch.dataprepper.model.plugin.PluginFactory;
@@ -127,10 +128,14 @@ public class AggregateProcessor extends AbstractProcessor<Record<Event>, Record<
 
         int handleEventsOut = 0;
         int handleEventsDropped = 0;
+        final boolean releasesSkippedEvents = holdsEvents();
         for (final Record<Event> record : records) {
             final Event event = record.getData();
             if (whenCondition != null && !expressionEvaluator.evaluateConditional(whenCondition, event)) {
                 handleEventsDropped++;
+                if (releasesSkippedEvents) {
+                    releaseEventHandle(event);
+                }
                 continue;
             }
             final IdentificationKeysHasher.IdentificationKeysMap identificationKeysMap = identificationKeysHasher.createIdentificationKeysMapFromEvent(event);
@@ -160,6 +165,13 @@ public class AggregateProcessor extends AbstractProcessor<Record<Event>, Record<
         actionHandleEventsOutCounter.increment(handleEventsOut);
         actionHandleEventsDroppedCounter.increment(handleEventsDropped);
         return recordsOut;
+    }
+
+    private void releaseEventHandle(final Event event) {
+        final EventHandle eventHandle = event.getEventHandle();
+        if (eventHandle != null) {
+            eventHandle.release(true);
+        }
     }
 
     @Override

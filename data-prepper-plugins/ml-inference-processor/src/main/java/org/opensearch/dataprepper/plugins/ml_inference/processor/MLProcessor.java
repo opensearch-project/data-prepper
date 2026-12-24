@@ -29,6 +29,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import static org.opensearch.dataprepper.logging.DataPrepperMarkers.NOISY;
@@ -45,12 +46,14 @@ public class MLProcessor extends AbstractProcessor<Record<Event>, Record<Event>>
     private final Counter numberOfMLProcessorFailedCounter;
     private final ExpressionEvaluator expressionEvaluator;
     private final PluginSetting pluginSetting;
+    private final MLProcessorConfig mlProcessorConfig;
 
     private DlqPushHandler dlqPushHandler = null;
 
     @DataPrepperPluginConstructor
     public MLProcessor(final MLProcessorConfig mlProcessorConfig, final PluginMetrics pluginMetrics, final PluginFactory pluginFactory, final PluginSetting pluginSetting, final AwsCredentialsSupplier awsCredentialsSupplier, final ExpressionEvaluator expressionEvaluator) {
         super(pluginMetrics);
+        this.mlProcessorConfig = Objects.requireNonNull(mlProcessorConfig, "mlProcessorConfig must not be null");
         this.whenCondition = mlProcessorConfig.getWhenCondition();
         ServiceName serviceName = mlProcessorConfig.getServiceName();
         this.numberOfMLProcessorSuccessCounter = pluginMetrics.counter(
@@ -132,7 +135,13 @@ public class MLProcessor extends AbstractProcessor<Record<Event>, Record<Event>>
     }
 
     @Override
+    public boolean holdsEvents() {
+        return true;
+    }
+
+    @Override
     public void shutdown() {
         mlBatchJobCreator.shutdown();
+        MLBatchJobCreatorFactory.removeJobCreator(mlProcessorConfig);
     }
 }

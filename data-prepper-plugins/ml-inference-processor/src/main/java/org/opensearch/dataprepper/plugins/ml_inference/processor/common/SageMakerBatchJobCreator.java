@@ -135,6 +135,9 @@ public class SageMakerBatchJobCreator extends AbstractBatchJobCreator {
             if (batch_records.size() >= maxBatchSize) {
                 shouldProcess = true;
                 LOG.info("Processing batch due to size limit reached: {}", batch_records.size());
+            } else if (isShuttingDown()) {
+                shouldProcess = true;
+                LOG.info("Processing batch of {} records for shutdown", batch_records.size());
             } else if (lastUpdate != -1 &&
                     currentTime - lastUpdate >= INACTIVITY_TIMEOUT_MS) {
                 shouldProcess = true;
@@ -143,8 +146,7 @@ public class SageMakerBatchJobCreator extends AbstractBatchJobCreator {
             }
 
             if (shouldProcess) {
-                List<Record<Event>> currentBatch = new ArrayList<>(batch_records);
-                batch_records.clear();
+                final List<Record<Event>> currentBatch = drainBatchRecords();
                 lastUpdateTimestamp.set(-1);
                 // Reset the flag when we process the batch
                 retryRecordsAddedToBatch = false;
@@ -238,6 +240,12 @@ public class SageMakerBatchJobCreator extends AbstractBatchJobCreator {
     }
 
     private void handleThrottling(List<Record<Event>> currentBatch) {
+        if (isShuttingDown()) {
+            LOG.warn(THROTTLED_AT_SHUTDOWN_LOG_FORMAT, currentBatch.size());
+            handleFailure(currentBatch, processedBatchRecords,
+                    new MLBatchJobException(TOO_MANY_REQUESTS, THROTTLED_AT_SHUTDOWN_MESSAGE), TOO_MANY_REQUESTS);
+            return;
+        }
         LOG.warn("Rate limited (429). Adding {} records to retry queue", currentBatch.size());
 
         // Create a set of records already in retry queue
@@ -338,12 +346,8 @@ public class SageMakerBatchJobCreator extends AbstractBatchJobCreator {
 
     // Shutdown methods
     @Override
-    public void prepareForShutdown() {
-    }
-
-    @Override
     public boolean isReadyForShutdown() {
-        return batch_records.isEmpty();
+        return batch_records.isEmpty() && processedBatchRecords.isEmpty() && retryQueue.isEmpty();
     }
 
     @Override
@@ -354,10 +358,17 @@ public class SageMakerBatchJobCreator extends AbstractBatchJobCreator {
 
     private void processRemainingBatch() {
         if (!batch_records.isEmpty()) {
-            List<Record<Event>> currentBatch = new ArrayList<>(batch_records);
-            batch_records.clear();
-            processCurrentBatch(currentBatch);
+            processCurrentBatch(drainBatchRecords());
         }
+    }
+
+    private List<Record<Event>> drainBatchRecords() {
+        final List<Record<Event>> drainedRecords = new ArrayList<>();
+        Record<Event> batchRecord;
+        while ((batchRecord = batch_records.poll()) != null) {
+            drainedRecords.add(batchRecord);
+        }
+        return drainedRecords;
     }
 
     private String findCommonPrefix(Collection<Record<Event>> records) {
