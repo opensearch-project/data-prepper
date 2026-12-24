@@ -311,6 +311,59 @@ class DynamoDbSourceCoordinationStoreIT {
         assertThat(acquiredItem.getPartitionOwner(), equalTo(ownerId));
     }
 
+    @ParameterizedTest
+    @EnumSource(value = SourcePartitionStatus.class, names = {"UNASSIGNED", "ASSIGNED"})
+    void querySourcePartitionItemsByStatus_without_a_priority_returns_every_partition_with_the_status(
+            final SourcePartitionStatus sourcePartitionStatus) {
+        final DynamoDbSourceCoordinationStore objectUnderTest = createObjectUnderTest();
+        final List<String> partitionKeys = putPartitionsWithPriorities(sourcePartitionStatus,
+                List.of("2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z"));
+        final String otherStatusKey = UUID.randomUUID().toString();
+        putPartitionWithPriority(otherStatusKey, SourcePartitionStatus.COMPLETED, "2024-01-01T00:30:00Z");
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> {
+            final List<String> found = objectUnderTest.querySourcePartitionItemsByStatus(sourceIdentifier, sourcePartitionStatus, null)
+                    .stream()
+                    .map(SourcePartitionStoreItem::getSourcePartitionKey)
+                    .sorted()
+                    .collect(Collectors.toList());
+            assertThat(found, equalTo(partitionKeys));
+        });
+    }
+
+    @Test
+    void querySourcePartitionItemsByStatus_with_a_priority_returns_only_later_partitions() {
+        final DynamoDbSourceCoordinationStore objectUnderTest = createObjectUnderTest();
+        final List<String> partitionKeys = putPartitionsWithPriorities(SourcePartitionStatus.COMPLETED,
+                List.of("2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z"));
+
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> {
+            final List<String> found = objectUnderTest.querySourcePartitionItemsByStatus(
+                            sourceIdentifier, SourcePartitionStatus.COMPLETED, "2024-01-01T00:30:00Z")
+                    .stream()
+                    .map(SourcePartitionStoreItem::getSourcePartitionKey)
+                    .collect(Collectors.toList());
+            assertThat(found, equalTo(List.of(partitionKeys.get(1))));
+        });
+    }
+
+    private List<String> putPartitionsWithPriorities(final SourcePartitionStatus sourcePartitionStatus, final List<String> priorities) {
+        final List<String> partitionKeys = IntStream.range(0, priorities.size())
+                .mapToObj(i -> "partition_" + i + "_" + UUID.randomUUID())
+                .collect(Collectors.toList());
+        for (int i = 0; i < priorities.size(); i++) {
+            putPartitionWithPriority(partitionKeys.get(i), sourcePartitionStatus, priorities.get(i));
+        }
+        return partitionKeys;
+    }
+
+    private void putPartitionWithPriority(final String key, final SourcePartitionStatus sourcePartitionStatus, final String priority) {
+        final DynamoDbSourcePartitionItem putItem = createUnsavedPartitionItem(sourcePartitionStatus);
+        putItem.setSourcePartitionKey(key);
+        putItem.setPartitionPriority(priority);
+        table.putItem(putItem);
+    }
+
     private Stream<DynamoDbSourcePartitionItem> querySourceStatusIndex(final String partitionKey) {
         final DynamoDbIndex<DynamoDbSourcePartitionItem> sourceStatusIndex = table.index(SOURCE_STATUS_COMBINATION_KEY_GLOBAL_SECONDARY_INDEX);
         final QueryEnhancedRequest queryEnhancedRequest = QueryEnhancedRequest.builder()

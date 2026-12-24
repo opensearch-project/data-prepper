@@ -6,12 +6,16 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.opensearch.dataprepper.plugins.source.source_crawler.coordination.partition.LeaderPartition;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 public class DimensionalTimeSliceLeaderProgressStateTest {
 
@@ -148,5 +152,50 @@ public class DimensionalTimeSliceLeaderProgressStateTest {
         assertEquals(120, remainingMinutesFromHours);
 
         assertEquals(remainingMinutesFromMinutes, remainingMinutesFromHours);
+    }
+
+    @Test
+    void completeUpTo_survives_a_round_trip_through_the_leader_partition() {
+        final Instant lastPollTime = Instant.parse("2024-10-20T02:27:15.717123456Z");
+        final DimensionalTimeSliceLeaderProgressState state = new DimensionalTimeSliceLeaderProgressState(lastPollTime, lastPollTime);
+        final Map<String, Instant> completeUpTo = Map.of(
+                "Exchange", Instant.parse("2024-10-20T01:00:00.000000001Z"),
+                "Teams", Instant.parse("2024-10-20T02:00:00Z"));
+        state.setCompleteUpTo(completeUpTo);
+        final LeaderPartition leaderPartition = new LeaderPartition(state);
+
+        final String serialized = leaderPartition.convertPartitionProgressStatetoString(leaderPartition.getProgressState());
+        final DimensionalTimeSliceLeaderProgressState read =
+                (DimensionalTimeSliceLeaderProgressState) leaderPartition.convertToPartitionState(serialized);
+
+        assertEquals(completeUpTo, read.getCompleteUpTo());
+        assertEquals(lastPollTime, read.getLastPollTime());
+    }
+
+    @Test
+    void unknown_properties_are_ignored_when_reading_leader_state() {
+        final String serialized = "{\"@class\":\"" + DimensionalTimeSliceLeaderProgressState.class.getName() + "\","
+                + "\"last_poll_time\":\"2024-10-20T02:27:15.717Z\","
+                + "\"remaining_duration\":\"2024-10-19T02:27:15.717Z\","
+                + "\"field_from_a_later_release\":{\"Exchange\":\"2024-10-20T01:00:00Z\"}}";
+        final LeaderPartition leaderPartition = new LeaderPartition(new DimensionalTimeSliceLeaderProgressState(Instant.now(), Instant.now()));
+
+        final DimensionalTimeSliceLeaderProgressState read =
+                (DimensionalTimeSliceLeaderProgressState) leaderPartition.convertToPartitionState(serialized);
+
+        assertNotNull(read);
+        assertEquals(Instant.parse("2024-10-20T02:27:15.717Z"), read.getLastPollTime());
+        assertEquals(Instant.parse("2024-10-19T02:27:15.717Z"), read.getRemainingDuration());
+    }
+
+    @Test
+    void completeUpTo_is_not_written_when_absent() {
+        final Instant lastPollTime = Instant.parse("2024-10-20T02:27:15.717Z");
+        final LeaderPartition leaderPartition = new LeaderPartition(new DimensionalTimeSliceLeaderProgressState(lastPollTime, lastPollTime));
+
+        final String serialized = leaderPartition.convertPartitionProgressStatetoString(leaderPartition.getProgressState());
+
+        assertFalse(serialized.contains("complete_up_to"));
+        assertNull(((DimensionalTimeSliceLeaderProgressState) leaderPartition.convertToPartitionState(serialized)).getCompleteUpTo());
     }
 }

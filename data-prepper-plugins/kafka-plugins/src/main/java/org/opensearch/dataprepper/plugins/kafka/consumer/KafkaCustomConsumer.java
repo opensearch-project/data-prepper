@@ -204,13 +204,14 @@ public class KafkaCustomConsumer implements Runnable, ConsumerRebalanceListener 
     }
 
     /**
-     * Whether a topic reports completeness: a factory is available, end-to-end acknowledgements are
-     * on, and offsets are committed by the consumer rather than by auto_commit.
+     * Whether a topic reports completeness: completeness metrics are enabled, end-to-end
+     * acknowledgements are on, and offsets are committed by the consumer rather than by auto_commit.
+     * When this is false the consumer keeps no completeness bookkeeping.
      */
     public static boolean isCompletenessTracked(final SourceCompletenessFactory sourceCompletenessFactory,
                                                 final boolean acknowledgementsEnabled,
                                                 final TopicConsumerConfig topicConfig) {
-        return sourceCompletenessFactory != null && acknowledgementsEnabled
+        return sourceCompletenessFactory != null && sourceCompletenessFactory.isEnabled() && acknowledgementsEnabled
                 && !Boolean.TRUE.equals(topicConfig.getAutoCommit());
     }
 

@@ -317,9 +317,14 @@ class DynamoDbClientWrapper {
         List<SourcePartitionStoreItem> result = new ArrayList<>();
         try {
             final DynamoDbIndex<DynamoDbSourcePartitionItem> sourceStatusIndex = table.index(SOURCE_STATUS_COMBINATION_KEY_GLOBAL_SECONDARY_INDEX);
+            // A null priority means every partition with the status. A key with no sort value cannot be
+            // used with sortGreaterThan, so the query matches on the partition key alone.
+            final QueryConditional queryConditional = partitionPriority == null
+                    ? QueryConditional.keyEqualTo(Key.builder().partitionValue(sourceStatusCombinationKey).build())
+                    : QueryConditional.sortGreaterThan(Key.builder().partitionValue(sourceStatusCombinationKey).sortValue(partitionPriority).build());
             final QueryEnhancedRequest queryEnhancedRequest = QueryEnhancedRequest.builder()
                     .limit(DEFAULT_QUERY_LIMIT)
-                    .queryConditional(QueryConditional.sortGreaterThan(Key.builder().partitionValue(sourceStatusCombinationKey).sortValue(partitionPriority).build()))
+                    .queryConditional(queryConditional)
                     .build();
 
             final SdkIterable<Page<DynamoDbSourcePartitionItem>> availableItems = sourceStatusIndex.query(queryEnhancedRequest);
