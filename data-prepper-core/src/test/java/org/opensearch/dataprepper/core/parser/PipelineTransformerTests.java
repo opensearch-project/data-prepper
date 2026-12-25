@@ -49,6 +49,7 @@ import org.opensearch.dataprepper.pipeline.parser.DataPrepperDeserializationProb
 import org.opensearch.dataprepper.pipeline.parser.PipelineConfigurationFileReader;
 import org.opensearch.dataprepper.pipeline.parser.PipelinesDataflowModelParser;
 import org.opensearch.dataprepper.plugin.DefaultPluginFactory;
+import org.opensearch.dataprepper.plugins.sink.LogSink;
 import org.opensearch.dataprepper.validation.PluginError;
 import org.opensearch.dataprepper.validation.PluginErrorsHandler;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
@@ -375,6 +376,27 @@ class PipelineTransformerTests {
         final Map<String, Pipeline> pipelineMap = pipelineTransformer.transformConfiguration(this.pipelinesDataFlowModel);
         assertThat(pipelineMap.size(), equalTo(3));
         verifyDataPrepperConfigurationAccesses(pipelineMap.size());
+        verify(dataPrepperConfiguration).getPipelineExtensions();
+    }
+    @Test
+    void parseConfiguration_with_log_sink_creates_log_sink_instance() {
+        mockDataPrepperConfigurationAccesses();
+
+        final PipelineTransformer pipelineTransformer =
+                createObjectUnderTest("src/test/resources/valid_log_sink_pipeline.yml");
+
+        final Map<String, Pipeline> pipelineMap =
+                pipelineTransformer.transformConfiguration(this.pipelinesDataFlowModel);
+
+        assertThat(pipelineMap.size(), equalTo(1));
+
+        final Pipeline pipeline = pipelineMap.get("log-sink-pipeline");
+
+        assertThat(pipeline, notNullValue());
+        assertThat(pipeline.getSinks().size(), equalTo(1));
+        assertThat(pipeline.getSinks().iterator().next(), instanceOf(LogSink.class));
+
+        verifyDataPrepperConfigurationAccesses();
         verify(dataPrepperConfiguration).getPipelineExtensions();
     }
 
