@@ -58,6 +58,32 @@ class GeoIpConfigExtensionTest {
     }
 
     @Test
+    void shutdown_closes_the_shared_service_once() {
+        try (final MockedConstruction<GeoIPProcessorService> construction = mockConstruction(GeoIPProcessorService.class)) {
+            final GeoIpConfigExtension extension = createObjectUnderTest();
+            extension.apply(extensionPoints);
+            final ArgumentCaptor<GeoIpConfigProvider> captor = ArgumentCaptor.forClass(GeoIpConfigProvider.class);
+            verify(extensionPoints).addExtensionProvider(captor.capture());
+            final GeoIPProcessorService service = captor.getValue().provideInstance(null).orElseThrow()
+                    .getGeoIPProcessorService().orElseThrow();
+
+            extension.shutdown();
+            extension.shutdown();
+
+            assertThat(construction.constructed().size(), equalTo(1));
+            verify(service).shutdown();
+        }
+    }
+
+    @Test
+    void shutdown_does_not_initialize_an_unused_service() {
+        try (final MockedConstruction<GeoIPProcessorService> construction = mockConstruction(GeoIPProcessorService.class)) {
+            createObjectUnderTest().shutdown();
+            assertThat(construction.constructed().size(), equalTo(0));
+        }
+    }
+
+    @Test
     void extension_should_create_supplier_with_provided_config() {
         try (final MockedConstruction<GeoIpServiceConfig> mockedConstruction =
                      mockConstruction(GeoIpServiceConfig.class)) {

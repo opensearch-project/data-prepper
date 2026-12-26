@@ -387,12 +387,14 @@ class GeoIPProcessorTest {
     void isReadyForShutdownTest() {
         GeoIPProcessor geoIPProcessor = createObjectUnderTest();
         assertTrue(geoIPProcessor.isReadyForShutdown());
+        verifyNoInteractions(geoIPProcessorService);
     }
 
     @Test
     void shutdownTest() {
         GeoIPProcessor geoIPProcessor = createObjectUnderTest();
         assertDoesNotThrow(geoIPProcessor::shutdown);
+        verifyNoInteractions(geoIPProcessorService);
     }
 
     private Map<String, Object> prepareGeoData() {
