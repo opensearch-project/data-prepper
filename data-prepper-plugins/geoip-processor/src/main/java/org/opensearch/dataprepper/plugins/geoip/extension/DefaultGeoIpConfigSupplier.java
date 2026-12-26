@@ -14,6 +14,7 @@ class DefaultGeoIpConfigSupplier implements GeoIpConfigSupplier {
     private final GeoIpServiceConfig geoIpServiceConfig;
     private final ReentrantReadWriteLock.ReadLock readLock;
     private final GeoIPDatabaseManager geoIPDatabaseManager;
+    private GeoIPProcessorService geoIPProcessorService;
 
     public DefaultGeoIpConfigSupplier(final GeoIpServiceConfig geoIpServiceConfig,
                                       final GeoIPDatabaseManager geoIPDatabaseManager,
@@ -25,10 +26,20 @@ class DefaultGeoIpConfigSupplier implements GeoIpConfigSupplier {
     }
 
     @Override
-    public Optional<GeoIPProcessorService> getGeoIPProcessorService() {
-        if (geoIpServiceConfig != null)
-            return Optional.of(new GeoIPProcessorService(geoIpServiceConfig, geoIPDatabaseManager, readLock));
-        else
+    public synchronized Optional<GeoIPProcessorService> getGeoIPProcessorService() {
+        if (geoIpServiceConfig == null) {
             return Optional.empty();
+        }
+        if (geoIPProcessorService == null) {
+            geoIPProcessorService = new GeoIPProcessorService(geoIpServiceConfig, geoIPDatabaseManager, readLock);
+        }
+        return Optional.of(geoIPProcessorService);
+    }
+
+    synchronized void shutdown() {
+        if (geoIPProcessorService != null) {
+            geoIPProcessorService.shutdown();
+            geoIPProcessorService = null;
+        }
     }
 }

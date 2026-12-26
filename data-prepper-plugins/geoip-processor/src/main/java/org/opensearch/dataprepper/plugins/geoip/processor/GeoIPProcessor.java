@@ -250,12 +250,11 @@ public class GeoIPProcessor extends AbstractProcessor<Record<Event>, Record<Even
 
   @Override
   public boolean isReadyForShutdown() {
-    geoIPProcessorService.shutdown();
     return true;
   }
 
   @Override
   public void shutdown() {
-
+    // The GeoIP service is shared across pipelines and is closed by the extension.
   }
 }

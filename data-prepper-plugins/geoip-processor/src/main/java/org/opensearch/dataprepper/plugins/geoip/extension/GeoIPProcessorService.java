@@ -15,6 +15,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
+import static com.google.common.util.concurrent.Uninterruptibles.awaitTerminationUninterruptibly;
+
 /**
  * Implementation class of geoIP-processor plugin service class.
  * It is responsible for calling of mmdb files download
@@ -77,14 +79,9 @@ public class GeoIPProcessorService {
     }
 
     public void shutdown() {
-        if (executorService != null) {
-            try {
-                if (!executorService.awaitTermination(30, TimeUnit.SECONDS)) {
-                    executorService.shutdownNow();
-                }
-            } catch (final InterruptedException e) {
-                executorService.shutdownNow();
-            }
+        // The extension may be stopped by an already interrupted thread.
+        if (executorService != null && !awaitTerminationUninterruptibly(executorService, 30, TimeUnit.SECONDS)) {
+            executorService.shutdownNow();
         }
         geoIPDatabaseManager.deleteDatabasesOnShutdown();
     }
