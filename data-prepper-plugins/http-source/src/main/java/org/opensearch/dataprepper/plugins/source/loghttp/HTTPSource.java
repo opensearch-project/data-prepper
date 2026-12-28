@@ -160,7 +160,7 @@ public class HTTPSource implements Source<Record<Log>> {
                         acknowledgementExceptionHandler, logHTTPService, retryAfterSupplier, circuitBreaker);
             } else {
                 server = createServer.createHTTPServer(buffer, certificateProviderFactory, authenticationProvider,
-                        httpRequestExceptionHandler, logHTTPService, null, circuitBreaker);
+                        httpRequestExceptionHandler, logHTTPService);
             }
             pluginMetrics.gauge(SERVER_CONNECTIONS, server, Server::numConnections);
         }

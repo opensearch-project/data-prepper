@@ -42,6 +42,7 @@ import org.opensearch.dataprepper.http.certificate.CertificateProviderFactory;
 import org.opensearch.dataprepper.metrics.MetricNames;
 import org.opensearch.dataprepper.metrics.MetricsTestUtil;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
+import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManager;
 import org.opensearch.dataprepper.model.CheckpointState;
 import org.opensearch.dataprepper.model.codec.InputCodec;
 import org.opensearch.dataprepper.model.configuration.PipelineDescription;
@@ -356,8 +357,10 @@ class HTTPSourceTest {
     }
 
     @Test
-    public void request_with_open_circuit_breaker_returns_too_many_requests_with_retry_after_and_writes_nothing() {
-        HTTPSourceUnderTest = new HTTPSource(sourceConfig, pluginMetrics, pluginFactory, pipelineDescription, null, () -> true);
+    public void request_with_acknowledgments_and_open_circuit_breaker_returns_too_many_requests_with_retry_after_and_writes_nothing() {
+        when(sourceConfig.isAcknowledgmentsEnabled()).thenReturn(true);
+        HTTPSourceUnderTest = new HTTPSource(sourceConfig, pluginMetrics, pluginFactory, pipelineDescription,
+                mock(AcknowledgementSetManager.class), () -> true);
         HTTPSourceUnderTest.start(testBuffer);
 
         final AggregatedHttpResponse response = WebClient.of().execute(RequestHeaders.builder()
@@ -377,8 +380,10 @@ class HTTPSourceTest {
     }
 
     @Test
-    public void health_check_with_open_circuit_breaker_returns_ok() {
-        HTTPSourceUnderTest = new HTTPSource(sourceConfig, pluginMetrics, pluginFactory, pipelineDescription, null, () -> true);
+    public void health_check_with_acknowledgments_and_open_circuit_breaker_returns_ok() {
+        when(sourceConfig.isAcknowledgmentsEnabled()).thenReturn(true);
+        HTTPSourceUnderTest = new HTTPSource(sourceConfig, pluginMetrics, pluginFactory, pipelineDescription,
+                mock(AcknowledgementSetManager.class), () -> true);
         HTTPSourceUnderTest.start(testBuffer);
 
         final AggregatedHttpResponse response = WebClient.of().execute(RequestHeaders.builder()
@@ -394,8 +399,8 @@ class HTTPSourceTest {
     }
 
     @Test
-    public void request_with_closed_circuit_breaker_returns_ok() {
-        HTTPSourceUnderTest = new HTTPSource(sourceConfig, pluginMetrics, pluginFactory, pipelineDescription, null, () -> false);
+    public void request_without_acknowledgments_and_open_circuit_breaker_is_not_rejected_early() {
+        HTTPSourceUnderTest = new HTTPSource(sourceConfig, pluginMetrics, pluginFactory, pipelineDescription, null, () -> true);
         HTTPSourceUnderTest.start(testBuffer);
 
         final AggregatedHttpResponse response = WebClient.of().execute(RequestHeaders.builder()
