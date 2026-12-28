@@ -24,6 +24,11 @@ subprojects {
     }
 }
 
+// Plugins built as OSGi bundles ship in the release's plugins/ directory and must not reach the shared
+// lib/ classpath, so their own dependencies (for example a newer grpc) stay inside the bundle.
+// The children are evaluated first so that each one's plugins block has been applied before the check.
+evaluationDependsOnChildren()
+
 dependencies {
-    subprojects.findAll { api project(it.path) }
+    subprojects.findAll { !it.plugins.hasPlugin('org.opensearch.dataprepper.plugin') }.each { api project(it.path) }
 }

@@ -123,4 +123,21 @@ class PluginProviderLoaderTest {
             System.clearProperty(PLUGIN_FRAMEWORK_PROPERTY);
         }
     }
+
+    @Test
+    void isOsgiMode_is_true_when_the_framework_property_is_osgi() {
+        System.setProperty(PLUGIN_FRAMEWORK_PROPERTY, "osgi");
+        given(serviceLoader.spliterator())
+                .willReturn(Collections.<PluginProvider>emptyList().spliterator());
+
+        assertThat(createObjectUnderTest().isOsgiMode(), equalTo(true));
+    }
+
+    @Test
+    void isOsgiMode_is_false_by_default() {
+        given(serviceLoader.spliterator())
+                .willReturn(Collections.<PluginProvider>emptyList().spliterator());
+
+        assertThat(createObjectUnderTest().isOsgiMode(), equalTo(false));
+    }
 }

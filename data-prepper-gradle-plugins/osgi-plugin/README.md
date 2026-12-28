@@ -59,6 +59,36 @@ registry.
 
 If this file is absent, the build will fail with a clear error message.
 
+## Embedding dependencies
+
+A plugin whose dependencies must not reach the shared `lib/` classpath embeds them:
+
+```groovy
+dataPrepperBundle {
+    embedDependencies = true
+    optionalImports = ['android.*', 'com.google.appengine.*']
+}
+```
+
+With `embedDependencies`:
+
+- Data Prepper project dependencies are inlined, so their classes are entries of the bundle. The bundle
+  activator finds plugin classes with `Bundle.findEntries`, which does not look inside nested JARs.
+- Third-party JARs are nested under `lib/` and listed on `Bundle-ClassPath`, so each keeps its own
+  `META-INF/services` files.
+- Modules and projects the host exports are not embedded (`hostProvidedModules`, `hostProvidedProjects`).
+  The defaults match the shared packages of `plugin-framework-osgi`.
+- `sun.*` imports are optional, and bnd's "Classes found in the wrong directory" error for multi-release
+  JARs is reported as a warning.
+
+`optionalImports` lists package patterns imported with `resolution:=optional`: packages referenced only by
+code paths that never run on a server. Name the packages bnd reports rather than broad globs, so that a
+package the bundle really needs still fails at startup instead of at first use.
+
+Plugins under `data-prepper-plugins` that apply this Gradle plugin are left out of the `lib/` aggregation
+and copied into the release's `plugins/` directory. `:release:archives:verifyLibClasspath` fails the
+release build if `lib/` would contain a plugin bundle or a grpc version other than the catalog's.
+
 ## Generated Manifest Headers
 
 When applied, this plugin produces the following OSGi manifest headers in the
@@ -69,7 +99,8 @@ output JAR:
 | `Bundle-SymbolicName` | `org.opensearch.dataprepper.plugin.<sanitized-name>` | Project name with non-alphanumeric chars replaced by dots |
 | `Bundle-Version` | OSGi-normalized project version | `2.16.0-SNAPSHOT` becomes `2.16.0`; ensures 3-part numeric |
 | `Export-Package` | All packages except `*.internal.*` | Computed by bnd from compiled bytecode |
-| `Import-Package` | `*` (bnd default) | Computed by bnd from bytecode dependency analysis |
+| `Import-Package` | `optionalImports` with `resolution:=optional`, then `*` | Computed by bnd from bytecode dependency analysis |
+| `Bundle-ClassPath` | `.` plus each nested JAR | Only with `embedDependencies` |
 | `Bundle-Activator` | `org.opensearch.dataprepper.plugin.osgi.LegacyPluginBundleActivator` | Fixed; provided by `plugin-framework-osgi` at runtime |
 | `DataPrepper-Plugin-Classes` | Comma-separated package names | Read from `data-prepper.plugins.properties` |
 

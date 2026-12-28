@@ -22,6 +22,7 @@ import org.springframework.context.annotation.DependsOn;
 
 import javax.inject.Inject;
 import javax.inject.Named;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -48,6 +49,7 @@ public class DefaultPluginFactory implements PluginFactory {
     private final ApplicationContextToTypedSuppliers applicationContextToTypedSuppliers;
     private final List<Consumer<DefinedPlugin<?>>> definedPluginConsumers;
     private final Optional<PluginProviderRegistrar> pluginProviderRegistrar;
+    private final PluginBundlesDirectory pluginBundlesDirectory;
 
     /**
      * @param pluginProviderRegistrar the component which registers plugin providers during its own
@@ -57,6 +59,7 @@ public class DefaultPluginFactory implements PluginFactory {
      *                                {@link PluginProviderRegistrar}. It is optional because the only
      *                                implementation ships in a module {@code data-prepper-core} depends
      *                                on at runtime only.
+     * @param pluginBundlesDirectory  where plugin bundles live; used to explain a missing plugin in legacy mode
      */
     @Inject
     DefaultPluginFactory(
@@ -67,10 +70,12 @@ public class DefaultPluginFactory implements PluginFactory {
             final PluginConfigurationObservableFactory pluginConfigurationObservableFactory,
             final ApplicationContextToTypedSuppliers applicationContextToTypedSuppliers,
             final List<Consumer<DefinedPlugin<?>>> definedPluginConsumers,
-            final Optional<PluginProviderRegistrar> pluginProviderRegistrar) {
+            final Optional<PluginProviderRegistrar> pluginProviderRegistrar,
+            final PluginBundlesDirectory pluginBundlesDirectory) {
         this.applicationContextToTypedSuppliers = applicationContextToTypedSuppliers;
         this.definedPluginConsumers = definedPluginConsumers;
         this.pluginProviderRegistrar = Objects.requireNonNull(pluginProviderRegistrar);
+        this.pluginBundlesDirectory = Objects.requireNonNull(pluginBundlesDirectory);
         this.pluginProviderLoader = Objects.requireNonNull(pluginProviderLoader);
         Objects.requireNonNull(pluginConfigurationObservableFactory);
         this.pluginCreator = Objects.requireNonNull(pluginCreator);
@@ -160,11 +165,32 @@ public class DefaultPluginFactory implements PluginFactory {
                 .filter(Optional::isPresent)
                 .map(Optional::get)
                 .findFirst()
-                .orElseThrow(() -> new NoPluginFoundException(
-                        "Unable to find a plugin named '" + pluginName + "'. Please ensure that plugin is annotated with appropriate values."));
+                .orElseThrow(() -> new NoPluginFoundException(describeMissingPlugin(pluginName)));
 
         handleDefinedPlugins(pluginClass, baseClass, pluginName);
         return pluginClass;
+    }
+
+    /**
+     * In legacy mode, bundles in the plugins directory are never loaded, so a plugin shipped only as a
+     * bundle looks missing. Say so when bundles are present instead of leaving the user to guess.
+     *
+     * @param pluginName the plugin that was not found
+     * @return the message to fail with
+     */
+    private String describeMissingPlugin(final String pluginName) {
+        final String message = "Unable to find a plugin named '" + pluginName
+                + "'. Please ensure that plugin is annotated with appropriate values.";
+        if (pluginProviderLoader.isOsgiMode() || !pluginBundlesDirectory.containsBundleJars()) {
+            return message;
+        }
+        final String directory = pluginBundlesDirectory.getDirectory()
+                .map(File::getAbsolutePath)
+                .orElse(PluginBundlesDirectory.BUNDLES_DIR_PROPERTY);
+        return message + " Plugin bundles were found in " + directory
+                + ", and bundles load only in OSGi mode. If '" + pluginName + "' is provided by one of them, "
+                + "start Data Prepper with -Ddata-prepper.plugin.framework=osgi, for example "
+                + "JAVA_OPTS=\"-Ddata-prepper.plugin.framework=osgi\" bin/data-prepper.";
     }
 
     /**

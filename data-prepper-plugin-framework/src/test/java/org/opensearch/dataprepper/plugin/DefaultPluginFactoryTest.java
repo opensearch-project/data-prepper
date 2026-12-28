@@ -29,6 +29,7 @@ import org.opensearch.dataprepper.plugins.test.TestDISource;
 import org.opensearch.dataprepper.plugins.test.TestSink;
 import org.springframework.beans.factory.BeanFactory;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -42,6 +43,7 @@ import java.util.function.Supplier;
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.CoreMatchers.is;
+import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.hamcrest.CoreMatchers.sameInstance;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -75,10 +77,12 @@ class DefaultPluginFactoryTest {
     private ApplicationContextToTypedSuppliers applicationContextToTypedSuppliers;
     private List<Consumer<DefinedPlugin<?>>> definedPluginConsumers;
     private Optional<PluginProviderRegistrar> pluginProviderRegistrar;
+    private PluginBundlesDirectory pluginBundlesDirectory;
 
     @BeforeEach
     void setUp() {
         pluginProviderRegistrar = Optional.empty();
+        pluginBundlesDirectory = mock(PluginBundlesDirectory.class);
         pluginProviderLoader = mock(PluginProviderLoader.class);
         pluginCreator = mock(PluginCreator.class);
         pluginConfigurationConverter = mock(PluginConfigurationConverter.class);
@@ -116,7 +120,8 @@ class DefaultPluginFactoryTest {
                 pluginConfigurationObservableFactory,
                 applicationContextToTypedSuppliers,
                 definedPluginConsumers,
-                pluginProviderRegistrar);
+                pluginProviderRegistrar,
+                pluginBundlesDirectory);
     }
 
     @Test
@@ -255,6 +260,44 @@ class DefaultPluginFactoryTest {
                             c -> 1));
 
             verifyNoInteractions(pluginCreator);
+        }
+
+        @Test
+        void loadPlugin_in_legacy_mode_with_bundles_present_points_to_osgi_mode() {
+            given(pluginProviderLoader.isOsgiMode()).willReturn(false);
+            given(pluginBundlesDirectory.containsBundleJars()).willReturn(true);
+            final File bundlesDirectory = new File("/opt/data-prepper/plugins");
+            given(pluginBundlesDirectory.getDirectory()).willReturn(Optional.of(bundlesDirectory));
+
+            final NoPluginFoundException exception = assertThrows(NoPluginFoundException.class,
+                    () -> createObjectUnderTest().loadPlugin(baseClass, pluginSetting));
+
+            assertThat(exception.getMessage(), containsString("Unable to find a plugin named '" + pluginName + "'"));
+            assertThat(exception.getMessage(), containsString(bundlesDirectory.getAbsolutePath()));
+            assertThat(exception.getMessage(), containsString("-Ddata-prepper.plugin.framework=osgi"));
+        }
+
+        @Test
+        void loadPlugin_in_legacy_mode_without_bundles_keeps_the_original_message() {
+            given(pluginProviderLoader.isOsgiMode()).willReturn(false);
+            given(pluginBundlesDirectory.containsBundleJars()).willReturn(false);
+
+            final NoPluginFoundException exception = assertThrows(NoPluginFoundException.class,
+                    () -> createObjectUnderTest().loadPlugin(baseClass, pluginSetting));
+
+            assertThat(exception.getMessage(), equalTo("Unable to find a plugin named '" + pluginName
+                    + "'. Please ensure that plugin is annotated with appropriate values."));
+        }
+
+        @Test
+        void loadPlugin_in_osgi_mode_does_not_suggest_osgi_mode() {
+            given(pluginProviderLoader.isOsgiMode()).willReturn(true);
+
+            final NoPluginFoundException exception = assertThrows(NoPluginFoundException.class,
+                    () -> createObjectUnderTest().loadPlugin(baseClass, pluginSetting));
+
+            assertThat(exception.getMessage(), not(containsString("data-prepper.plugin.framework")));
+            verifyNoInteractions(pluginBundlesDirectory);
         }
     }
 

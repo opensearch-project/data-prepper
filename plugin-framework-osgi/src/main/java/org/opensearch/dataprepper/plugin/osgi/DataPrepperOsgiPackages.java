@@ -16,6 +16,8 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.MalformedURLException;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -33,8 +35,8 @@ import java.util.stream.Collectors;
  * <p>
  * Rule: include every {@code org.opensearch.dataprepper.*} package EXCEPT
  * {@code org.opensearch.dataprepper.plugins.*} (reserved for plugin implementations).
- * Third-party packages that cross the host/plugin boundary (Jackson annotations,
- * Jakarta validation) are also included.
+ * Every package of the host-provided third-party modules (Jackson annotations, Jakarta validation,
+ * SLF4J, google-auth, google-http-client) is also included, each at the version of the JAR on the classpath that provides it.
  */
 final class DataPrepperOsgiPackages {
     private static final Logger LOG = LoggerFactory.getLogger(DataPrepperOsgiPackages.class);
@@ -42,7 +44,11 @@ final class DataPrepperOsgiPackages {
     private static final String PACKAGES_RESOURCE = "META-INF/osgi-shared-packages.properties";
     private static final String VERSION_RESOURCE = "META-INF/data-prepper-api.version.properties";
     private static final String DP_PACKAGES_KEY = "data-prepper.packages";
-    private static final String THIRD_PARTY_PACKAGES_KEY = "third-party.packages";
+    private static final String THIRD_PARTY_MODULES_KEY = "third-party.modules";
+    private static final String THIRD_PARTY_PREFIX = "third-party.";
+    private static final String PACKAGES_SUFFIX = ".packages";
+    private static final String PROBE_SUFFIX = ".probe";
+    private static final String JAR_ENTRY_SEPARATOR = "!/";
     private static final String VERSION_PROPERTY_KEY = "data-prepper-api.version";
 
     /**
@@ -56,8 +62,6 @@ final class DataPrepperOsgiPackages {
      */
     private static final Pattern VERSION_PATTERN = Pattern.compile(
             "(\\d+)\\.(\\d+)(?:\\.(\\d+))?(?:[.-](.+))?");
-
-    static final String SLF4J_PACKAGE = "org.slf4j;version=\"2.0.6\"";
 
     /**
      * The OSGi plugin framework package itself, exported so that adapted bundles
@@ -97,7 +101,7 @@ final class DataPrepperOsgiPackages {
      * Builds the {@code org.osgi.framework.system.packages.extra} value for Felix.
      * Each Data Prepper API package is annotated with a version attribute derived
      * from the data-prepper-api build version (resolved via {@link DataPrepperVersion}).
-     * The slf4j package is exported without a Data Prepper version. The plugin
+     * Third-party packages carry the version of the JAR that provides them. The plugin
      * framework package is also exported so adapted bundles can load the
      * LegacyPluginBundleActivator.
      *
@@ -117,14 +121,13 @@ final class DataPrepperOsgiPackages {
 
         final String thirdPartyExports = String.join(",", thirdPartyPackages);
 
-        final List<String> segments = new ArrayList<>(4);
+        final List<String> segments = new ArrayList<>(3);
         if (!versionedDpPackages.isEmpty()) {
             segments.add(versionedDpPackages);
         }
         if (!thirdPartyExports.isEmpty()) {
             segments.add(thirdPartyExports);
         }
-        segments.add(SLF4J_PACKAGE);
         segments.add(FRAMEWORK_PACKAGE);
 
         return String.join(",", segments);
@@ -149,15 +152,94 @@ final class DataPrepperOsgiPackages {
     }
 
     /**
-     * Returns the list of third-party packages shared with OSGi bundles.
+     * Returns the third-party packages shared with OSGi bundles, each versioned from the JAR on the
+     * classpath that provides it.
+     *
+     * @return export clauses such as {@code org.slf4j;version="2.0.17"}
+     * @throws IllegalStateException if a module's classes are present but its JAR has no version metadata
      */
     static List<String> loadThirdPartyPackages() {
-        final Properties props = PackagesHolder.PROPERTIES;
-        final String packagesValue = props.getProperty(THIRD_PARTY_PACKAGES_KEY);
-        if (packagesValue == null || packagesValue.isEmpty()) {
+        return loadThirdPartyPackages(PackagesHolder.PROPERTIES, DataPrepperOsgiPackages.class.getClassLoader());
+    }
+
+    /**
+     * Reads, for each listed module, the version from the {@code pom.properties} of the JAR that holds the
+     * module's probe class. Reading from that JAR, rather than the first {@code pom.properties} on the
+     * classpath, keeps the version tied to the classes actually being exported. A module whose classes are
+     * absent is skipped: there is nothing to export.
+     *
+     * @param properties  the build-generated shared packages resource
+     * @param classLoader the class loader the host packages come from
+     * @return export clauses for every package of every module present
+     */
+    static List<String> loadThirdPartyPackages(final Properties properties, final ClassLoader classLoader) {
+        final List<String> exports = new ArrayList<>();
+        for (final String module : splitList(properties.getProperty(THIRD_PARTY_MODULES_KEY))) {
+            final String probe = properties.getProperty(THIRD_PARTY_PREFIX + module + PROBE_SUFFIX);
+            final URL probeUrl = probe == null ? null : classLoader.getResource(probe);
+            if (probeUrl == null) {
+                LOG.info("Third-party module {} is not on the classpath; its packages are not exported to bundles.",
+                        module);
+                continue;
+            }
+            final String version = toOsgiVersion(readModuleVersion(module, probe, probeUrl, classLoader));
+            for (final String packageName : splitList(properties.getProperty(THIRD_PARTY_PREFIX + module + PACKAGES_SUFFIX))) {
+                exports.add(packageName + ";version=\"" + version + "\"");
+            }
+        }
+        return exports;
+    }
+
+    private static String readModuleVersion(final String module, final String probe, final URL probeUrl,
+                                            final ClassLoader classLoader) {
+        final String pomPath = "META-INF/maven/" + module + "/pom.properties";
+        final URL pomUrl = locateInSameJar(probe, probeUrl, pomPath, classLoader);
+        if (pomUrl == null) {
+            throw new IllegalStateException("Cannot determine the version of " + module + " to export its packages to "
+                    + "OSGi bundles: " + pomPath + " is missing from " + probeUrl + ".");
+        }
+        final Properties pom = new Properties();
+        try (InputStream is = pomUrl.openStream()) {
+            pom.load(is);
+        } catch (final IOException e) {
+            throw new IllegalStateException("Cannot read " + pomUrl + " to determine the version of " + module + ".", e);
+        }
+        final String version = pom.getProperty("version");
+        if (version == null || version.trim().isEmpty()) {
+            throw new IllegalStateException("Cannot determine the version of " + module + ": " + pomUrl
+                    + " has no version property.");
+        }
+        return version.trim();
+    }
+
+    /**
+     * For a probe class inside a JAR, resolves {@code entryPath} in that same JAR, and returns null when the JAR
+     * has no such entry. Outside a JAR (an exploded directory) it falls back to the class loader.
+     */
+    private static URL locateInSameJar(final String probe, final URL probeUrl, final String entryPath,
+                                       final ClassLoader classLoader) {
+        final String probeLocation = probeUrl.toString();
+        final int separator = probeLocation.indexOf(JAR_ENTRY_SEPARATOR);
+        if (!"jar".equals(probeUrl.getProtocol()) || separator < 0 || !probeLocation.endsWith(probe)) {
+            return classLoader.getResource(entryPath);
+        }
+        try {
+            final URL candidate = new URL(probeLocation.substring(0, separator + JAR_ENTRY_SEPARATOR.length()) + entryPath);
+            try (InputStream ignored = candidate.openStream()) {
+                return candidate;
+            }
+        } catch (final MalformedURLException e) {
+            throw new IllegalStateException("Cannot build the location of " + entryPath + " from " + probeUrl + ".", e);
+        } catch (final IOException e) {
+            return null;
+        }
+    }
+
+    private static List<String> splitList(final String value) {
+        if (value == null || value.isEmpty()) {
             return Collections.emptyList();
         }
-        return Arrays.stream(packagesValue.split(","))
+        return Arrays.stream(value.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .collect(Collectors.toList());

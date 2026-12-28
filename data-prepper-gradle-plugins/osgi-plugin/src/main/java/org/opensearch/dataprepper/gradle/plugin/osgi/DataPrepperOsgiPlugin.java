@@ -14,6 +14,11 @@ import aQute.bnd.gradle.BundleTaskExtension;
 import org.gradle.api.GradleException;
 import org.gradle.api.Plugin;
 import org.gradle.api.Project;
+import org.gradle.api.artifacts.Configuration;
+import org.gradle.api.artifacts.component.ComponentIdentifier;
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier;
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier;
+import org.gradle.api.artifacts.result.ResolvedArtifactResult;
 import org.gradle.api.logging.Logger;
 import org.gradle.api.plugins.JavaPlugin;
 import org.gradle.api.tasks.SourceSet;
@@ -63,7 +68,10 @@ import java.util.stream.Collectors;
  *   <li>{@code Bundle-SymbolicName}: {@code org.opensearch.dataprepper.plugin.<sanitized-project-name>}</li>
  *   <li>{@code Bundle-Version}: project version normalized to OSGi format (SNAPSHOT stripped)</li>
  *   <li>{@code Export-Package}: all project packages except internal ones (computed by bnd)</li>
- *   <li>{@code Import-Package}: computed by bnd from bytecode analysis</li>
+ *   <li>{@code Import-Package}: each {@code dataPrepperBundle.optionalImports} pattern with
+ *       {@code resolution:=optional}, then the imports bnd computes from bytecode analysis</li>
+ *   <li>{@code Bundle-ClassPath}: {@code .} plus each nested third-party JAR, only with
+ *       {@code dataPrepperBundle.embedDependencies}</li>
  *   <li>{@code Bundle-Activator}: {@code org.opensearch.dataprepper.plugin.osgi.LegacyPluginBundleActivator}</li>
  *   <li>{@code DataPrepper-Plugin-Classes}: comma-separated package names from properties file</li>
  * </ul>
@@ -82,6 +90,8 @@ public class DataPrepperOsgiPlugin implements Plugin<Project> {
     private static final String PLUGIN_PACKAGES_PROPERTY = "org.opensearch.dataprepper.plugin.packages";
     private static final String BUNDLE_ACTIVATOR_CLASS =
             "org.opensearch.dataprepper.plugin.osgi.LegacyPluginBundleActivator";
+    private static final String SUN_PACKAGES = "sun.*";
+    private static final String OPTIONAL_RESOLUTION = ";resolution:=optional";
 
     /**
      * Pattern matching a Maven/Gradle version string: major.minor.micro[-qualifier]
@@ -100,6 +110,8 @@ public class DataPrepperOsgiPlugin implements Plugin<Project> {
         project.getPluginManager().apply(JavaPlugin.class);
         project.getPluginManager().apply(BND_BUILDER_PLUGIN_ID);
 
+        project.getExtensions().create(DataPrepperBundleExtension.NAME, DataPrepperBundleExtension.class);
+
         final Logger logger = project.getLogger();
 
         // Use afterEvaluate so that the consuming project's source sets and version are fully resolved
@@ -110,6 +122,9 @@ public class DataPrepperOsgiPlugin implements Plugin<Project> {
         final String symbolicName = computeSymbolicName(project);
         final String bundleVersion = toOsgiVersion(project.getVersion().toString());
         final String pluginClasses = resolvePluginClasses(project, logger);
+        final DataPrepperBundleExtension bundleSettings =
+                project.getExtensions().getByType(DataPrepperBundleExtension.class);
+        final boolean embedDependencies = bundleSettings.getEmbedDependencies().get();
 
         // Determine the project's own packages for export.
         // Use the plugin packages property as the base package prefix for export.
@@ -129,7 +144,8 @@ public class DataPrepperOsgiPlugin implements Plugin<Project> {
         bndInstructions.append("Bundle-SymbolicName: ").append(symbolicName).append('\n');
         bndInstructions.append("Bundle-Version: ").append(bundleVersion).append('\n');
         bndInstructions.append("Export-Package: !*.internal.*,").append(exportClauses).append('\n');
-        bndInstructions.append("Import-Package: *").append('\n');
+        bndInstructions.append("Import-Package: ")
+                .append(toImportPackage(bundleSettings.getOptionalImports().get(), embedDependencies)).append('\n');
         bndInstructions.append("Private-Package: ").append(privateClauses).append('\n');
 
         if (pluginClasses != null && !pluginClasses.isEmpty()) {
@@ -147,8 +163,83 @@ public class DataPrepperOsgiPlugin implements Plugin<Project> {
 
         bundleExtension.bnd(bndInstructions.toString());
 
+        if (embedDependencies) {
+            configureEmbedding(project, jarTask, bundleExtension, bundleSettings);
+        }
+
         logger.lifecycle("Data Prepper OSGi plugin: configured bundle '{}' version '{}'",
                 symbolicName, bundleVersion);
+    }
+
+    /**
+     * Packages the runtime dependencies into the bundle. The selection runs when the jar task executes,
+     * so the runtime classpath is resolved at execution time rather than during configuration.
+     * <p>
+     * Nested JARs are often multi-release JARs; bnd reports their {@code META-INF/versions} classes as
+     * "Classes found in the wrong directory", which is harmless for a nested JAR, so it is downgraded to a warning.
+     */
+    private void configureEmbedding(final Project project, final Jar jarTask,
+                                    final BundleTaskExtension bundleExtension,
+                                    final DataPrepperBundleExtension bundleSettings) {
+        final Configuration runtimeClasspath =
+                project.getConfigurations().getByName(JavaPlugin.RUNTIME_CLASSPATH_CONFIGURATION_NAME);
+        jarTask.getInputs().files(runtimeClasspath).withPropertyName("embeddedDependencies");
+        jarTask.doFirst(task -> {
+            final EmbeddedDependencies embedded = EmbeddedDependencies.select(
+                    toCandidates(runtimeClasspath),
+                    bundleSettings.getHostProvidedModules().get(),
+                    bundleSettings.getHostProvidedProjects().get());
+            final StringBuilder instructions = new StringBuilder();
+            instructions.append("-fixupmessages: \"Classes found in the wrong directory\";is:=warning\n");
+            final String includeResource = embedded.toIncludeResource();
+            if (!includeResource.isEmpty()) {
+                instructions.append("-includeresource: ").append(includeResource).append('\n');
+            }
+            instructions.append("Bundle-ClassPath: ").append(embedded.toBundleClassPath()).append('\n');
+            bundleExtension.bnd(instructions.toString());
+        });
+    }
+
+    private static List<EmbeddedDependencies.Candidate> toCandidates(final Configuration runtimeClasspath) {
+        final List<EmbeddedDependencies.Candidate> candidates = new ArrayList<>();
+        for (final ResolvedArtifactResult artifact : runtimeClasspath.getIncoming().getArtifacts().getArtifacts()) {
+            final ComponentIdentifier id = artifact.getId().getComponentIdentifier();
+            if (id instanceof ProjectComponentIdentifier) {
+                candidates.add(EmbeddedDependencies.Candidate.forProject(
+                        artifact.getFile(), ((ProjectComponentIdentifier) id).getProjectPath()));
+            } else if (id instanceof ModuleComponentIdentifier) {
+                final ModuleComponentIdentifier module = (ModuleComponentIdentifier) id;
+                candidates.add(EmbeddedDependencies.Candidate.forModule(
+                        artifact.getFile(), module.getGroup() + ":" + module.getModule()));
+            }
+        }
+        return candidates;
+    }
+
+    /**
+     * Builds the {@code Import-Package} header: each listed pattern optional, then bnd's computed imports.
+     * Embedded JDK-internal references ({@code sun.*}) are optional whenever dependencies are embedded,
+     * because Felix does not export them by default.
+     *
+     * @param optionalImports   package patterns to import optionally
+     * @param embedDependencies whether the bundle embeds its dependencies
+     * @return the header value
+     */
+    static String toImportPackage(final List<String> optionalImports, final boolean embedDependencies) {
+        final List<String> patterns = new ArrayList<>();
+        for (final String pattern : optionalImports) {
+            final String trimmed = pattern.trim();
+            if (!trimmed.isEmpty()) {
+                patterns.add(trimmed);
+            }
+        }
+        if (embedDependencies && !patterns.contains(SUN_PACKAGES)) {
+            patterns.add(SUN_PACKAGES);
+        }
+        final List<String> clauses = new ArrayList<>();
+        patterns.forEach(pattern -> clauses.add(pattern + OPTIONAL_RESOLUTION));
+        clauses.add("*");
+        return String.join(",", clauses);
     }
 
     /**

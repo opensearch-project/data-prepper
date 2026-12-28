@@ -72,15 +72,27 @@ Control the plugin framework mode via system properties:
 # OSGi mode - uses Felix framework
 -Ddata-prepper.plugin.framework=osgi
 
-# Directory containing plugin bundle JARs (required in OSGi mode)
+# Directory containing plugin bundle JARs (optional; defaults to <data-prepper.dir>/plugins)
 -Ddata-prepper.plugin.bundles.dir=/path/to/plugin/bundles
 ```
 
-The `data-prepper.plugin.bundles.dir` property tells the OSGi framework where to find plugin bundle JARs. If not set, the framework starts with no plugin bundles and only classpath fallback is available.
+The release ships plugin bundles in its `plugins/` directory. In OSGi mode they are loaded from `data-prepper.plugin.bundles.dir` when it is set, otherwise from `plugins/` under the Data Prepper home directory (`data-prepper.dir`, which `bin/data-prepper` sets). If neither exists, the framework starts with no plugin bundles and only classpath fallback is available.
 
 Every `.jar` in that directory is treated as a plugin bundle and must carry OSGi manifest headers; a JAR without a `Bundle-SymbolicName` aborts startup with an error pointing at the Gradle plugin. The two exceptions are the `-sources.jar` and `-javadoc.jar` sidecars that Gradle and Maven publish next to a real artifact — those are skipped, because a build's output directory routinely contains them and they are never bundles. Any other non-bundle JAR is still rejected rather than silently ignored, so a plugin that forgot to apply the Gradle plugin fails loudly instead of going missing at pipeline start. Point the property at a directory holding only plugin bundles (and their sidecars), not at a general-purpose library directory.
 
 Keep exactly one build of each bundle in that directory. OSGi permits several versions of one `Bundle-SymbolicName` to be installed side by side, and each of them registers the same plugin names, so a stale JAR left behind by a previous upgrade makes it undefined which version a pipeline actually gets. Replace bundles rather than adding to them.
+
+### Enabling OSGi mode
+
+Plugins that ship only as bundles load only in OSGi mode. From the tarball:
+
+```bash
+JAVA_OPTS="-Ddata-prepper.plugin.framework=osgi" bin/data-prepper
+```
+
+In Docker, pass the same `JAVA_OPTS` environment variable to the container.
+
+In legacy mode, a pipeline that names a bundle-only plugin fails with `Unable to find a plugin named '<name>'`. When the plugins directory holds bundle JARs, the message adds where they were found and the property to set.
 
 ## Rollback Procedure
 
@@ -112,18 +124,17 @@ Import-Package: org.opensearch.dataprepper.model.annotations,
 
 ### Current Limitations
 
-The OSGi path is currently proven only for plugins whose dependencies fall within the packages the host exports. Today that is every `org.opensearch.dataprepper.*` package from `data-prepper-api` except `org.opensearch.dataprepper.plugins.*`, plus a small fixed third-party set:
+A plugin bundle resolves only when every package it imports is exported by the host or carried inside the bundle. The host exports:
 
-- `com.fasterxml.jackson.annotation`
-- `jakarta.validation`
-- `jakarta.validation.constraints`
-- `org.slf4j`
-- `org.slf4j.spi`
-- `org.opensearch.dataprepper.plugin.osgi` (the framework's own package, for the bundle activator)
+- every `org.opensearch.dataprepper.*` package, except `org.opensearch.dataprepper.plugins.*`, from `data-prepper-api` and `gcp-plugin-api`, at the Data Prepper version;
+- every package of these host-provided modules: Jackson annotations, Jakarta validation, SLF4J, google-auth (`google-auth-library-credentials`, `google-auth-library-oauth2-http`) and `google-http-client`;
+- `org.opensearch.dataprepper.plugin.osgi` (the framework's own package, for the bundle activator).
 
-Each third-party package is exported with the version resolved for this build, because an export with no version attribute defaults to `0.0.0` and satisfies none of the version ranges bnd computes for a plugin bundle.
+The package names are generated at build time by the `generateSharedPackagesResource` task in `plugin-framework-osgi/build.gradle`. The version of each host-provided module is read at startup from the `META-INF/maven/<group>/<artifact>/pom.properties` of the JAR that holds the module's classes, so the export always matches the JAR actually running. An export with no version attribute defaults to `0.0.0` and satisfies none of the version ranges bnd computes for a plugin bundle, so if a module's classes are present but that metadata is missing, OSGi startup fails with a message naming the module. A module whose classes are not on the classpath is skipped.
 
-A plugin that imports third-party packages outside that set will fail bundle resolution at startup. For example, `file-source` imports `com.fasterxml.jackson.databind`, and the `opensearch` plugin depends on the AWS SDK, Jackson databind, and the OpenSearch clients — none of which the host exports. Such a plugin resolves only once the packages it needs are either added to the host export list defined by `DataPrepperOsgiPackages` (generated by the `generateSharedPackagesResource` task in `plugin-framework-osgi/build.gradle`), or shipped inside the bundle itself or alongside it as additional bundles.
+`gcp-plugin-api` and google-auth are shared because the `gcp` extension runs on the host and hands bundles a `GcpCredentialsSupplier` that returns `com.google.auth.oauth2.GoogleCredentials`. A copy inside a bundle would be a different class.
+
+A plugin that needs other third-party packages, for example `com.fasterxml.jackson.databind`, the AWS SDK or the OpenSearch clients, must embed them: see "Embedding dependencies" in `data-prepper-gradle-plugins/osgi-plugin/README.md`. The alternative is adding the module to the host export list in `plugin-framework-osgi/build.gradle`, which makes it part of the API shared with every bundle.
 
 ## Third-Party Dependencies
 

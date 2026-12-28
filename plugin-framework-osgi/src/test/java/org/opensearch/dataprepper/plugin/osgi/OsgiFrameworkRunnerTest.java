@@ -38,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @ExtendWith(MockitoExtension.class)
 class OsgiFrameworkRunnerTest {
+    private static final String DATA_PREPPER_HOME_PROPERTY = "data-prepper.dir";
 
     @Mock
     private PluginProviderLoader pluginProviderLoader;
@@ -54,6 +55,25 @@ class OsgiFrameworkRunnerTest {
         }
         System.clearProperty(OsgiFrameworkRunner.PLUGIN_FRAMEWORK_PROPERTY);
         System.clearProperty(OsgiFrameworkRunner.BUNDLES_DIR_PROPERTY);
+        System.clearProperty(DATA_PREPPER_HOME_PROPERTY);
+    }
+
+    @Test
+    void initialize_in_osgi_mode_loads_bundles_from_the_default_plugins_directory() throws Exception {
+        System.setProperty(OsgiFrameworkRunner.PLUGIN_FRAMEWORK_PROPERTY, "osgi");
+        System.clearProperty(OsgiFrameworkRunner.BUNDLES_DIR_PROPERTY);
+        final File home = new File(tempDir, "home");
+        final File plugins = new File(home, "plugins");
+        assertThat(plugins.mkdirs(), is(true));
+        System.setProperty(DATA_PREPPER_HOME_PROPERTY, home.getAbsolutePath());
+        createValidBundleIn(plugins, "default-dir-bundle");
+
+        final CompositeMeterRegistry registry = new CompositeMeterRegistry();
+        registry.add(new SimpleMeterRegistry());
+        runner = new OsgiFrameworkRunner(pluginProviderLoader, Optional.of(registry));
+        runner.initialize();
+
+        assertThat(registry.find(StaticBundleLoader.METRIC_BUNDLES_LOADED).counter().count(), is(1.0));
     }
 
     @Test
@@ -140,6 +160,10 @@ class OsgiFrameworkRunnerTest {
         runner = new OsgiFrameworkRunner(pluginProviderLoader, Optional.of(new CompositeMeterRegistry()));
 
         assertThrows(RuntimeException.class, () -> runner.initialize());
+
+        // Spring does not call @PreDestroy for a bean whose init failed, so a framework left running here
+        // keeps the FelixDispatchQueue thread alive and the JVM never exits after the aborted startup.
+        assertThat(runner.isActive(), is(false));
     }
 
     @Test
@@ -191,7 +215,11 @@ class OsgiFrameworkRunnerTest {
     }
 
     private void createValidBundle(final String name) throws IOException {
-        final File jar = new File(tempDir, name + ".jar");
+        createValidBundleIn(tempDir, name);
+    }
+
+    private void createValidBundleIn(final File directory, final String name) throws IOException {
+        final File jar = new File(directory, name + ".jar");
         final Manifest manifest = new Manifest();
         manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
         manifest.getMainAttributes().putValue("Bundle-SymbolicName", "test." + name);

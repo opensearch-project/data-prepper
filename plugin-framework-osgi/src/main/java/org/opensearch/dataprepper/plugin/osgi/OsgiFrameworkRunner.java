@@ -12,6 +12,7 @@ package org.opensearch.dataprepper.plugin.osgi;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.composite.CompositeMeterRegistry;
+import org.opensearch.dataprepper.plugin.PluginBundlesDirectory;
 import org.opensearch.dataprepper.plugin.PluginProviderLoader;
 import org.opensearch.dataprepper.plugin.PluginProviderRegistrar;
 import org.osgi.framework.BundleContext;
@@ -37,8 +38,10 @@ import java.util.Optional;
  * aborts startup (fail-fast).
  * <p>
  * Bundles to install are sourced from the directory specified by the system property
- * {@code data-prepper.plugin.bundles.dir}. If not set, the framework starts with no plugin bundles
- * (host packages only), which is valid for testing.
+ * {@code data-prepper.plugin.bundles.dir}, or, when it is not set, from the release's {@code plugins}
+ * directory under {@code data-prepper.dir} if that exists (see {@link PluginBundlesDirectory}). If
+ * neither applies, the framework starts with no plugin bundles (host packages only), which is valid
+ * for testing.
  * <p>
  * Activated only when {@code -Ddata-prepper.plugin.framework=osgi} is set.
  * <p>
@@ -51,7 +54,7 @@ import java.util.Optional;
 public class OsgiFrameworkRunner implements PluginProviderRegistrar {
     private static final Logger LOG = LoggerFactory.getLogger(OsgiFrameworkRunner.class);
     static final String PLUGIN_FRAMEWORK_PROPERTY = "data-prepper.plugin.framework";
-    static final String BUNDLES_DIR_PROPERTY = "data-prepper.plugin.bundles.dir";
+    static final String BUNDLES_DIR_PROPERTY = PluginBundlesDirectory.BUNDLES_DIR_PROPERTY;
     private static final String MODE_OSGI = "osgi";
 
     private final PluginProviderLoader pluginProviderLoader;
@@ -102,8 +105,12 @@ public class OsgiFrameworkRunner implements PluginProviderRegistrar {
             pluginProviderRegistrationComplete = true;
             LOG.info("OSGi plugin framework initialized successfully");
         } catch (final BundleException e) {
+            shutdown();
             throw new RuntimeException("Failed to start OSGi framework. Aborting startup.", e);
         } catch (final BundleLoadException e) {
+            // Spring does not run @PreDestroy for a bean whose init failed. Stop Felix here, or its
+            // non-daemon FelixDispatchQueue thread keeps the JVM alive after the aborted startup.
+            shutdown();
             throw new RuntimeException("OSGi bundle loading failed. Aborting startup.", e);
         }
     }
@@ -126,17 +133,16 @@ public class OsgiFrameworkRunner implements PluginProviderRegistrar {
     }
 
     private void loadBundles() {
-        final String bundlesDir = System.getProperty(BUNDLES_DIR_PROPERTY);
-        if (bundlesDir == null || bundlesDir.isEmpty()) {
-            LOG.info("No {} configured; starting OSGi framework with host packages only",
-                    BUNDLES_DIR_PROPERTY);
+        final Optional<File> bundlesDir = new PluginBundlesDirectory().getDirectory();
+        if (bundlesDir.isEmpty()) {
+            LOG.info("No {} configured and no plugins directory under data-prepper.dir; "
+                    + "starting OSGi framework with host packages only", BUNDLES_DIR_PROPERTY);
             return;
         }
 
-        final File dir = new File(bundlesDir);
         final BundleContext ctx = felixPluginManager.getBundleContext();
         final StaticBundleLoader loader = new StaticBundleLoader(ctx, meterRegistry);
-        loader.loadBundles(dir);
+        loader.loadBundles(bundlesDir.get());
     }
 
     private void registerPluginProvider() {
