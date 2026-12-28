@@ -10,6 +10,7 @@
 
 package org.opensearch.dataprepper.plugins.source.otellogs;
 
+import static org.opensearch.dataprepper.plugins.source.otellogs.OTelLogsSourceConfig.DEFAULT_MAX_PENDING_ACKNOWLEDGMENTS;
 import static org.opensearch.dataprepper.plugins.source.otellogs.OTelLogsSourceConfig.DEFAULT_PORT;
 import static org.opensearch.dataprepper.plugins.source.otellogs.OTelLogsSourceConfig.DEFAULT_REQUEST_TIMEOUT_MS;
 import static org.opensearch.dataprepper.plugins.source.otellogs.OtelLogsSourceConfigTestData.BASIC_AUTH_PASSWORD;
@@ -47,7 +48,8 @@ public class OtelLogsSourceConfigFixture {
                 .requestTimeoutInMillis(DEFAULT_REQUEST_TIMEOUT_MS)
                 .maxConnectionCount(10)
                 .threadCount(5)
-                .compression(CompressionOption.NONE);
+                .compression(CompressionOption.NONE)
+                .maxPendingAcknowledgments(DEFAULT_MAX_PENDING_ACKNOWLEDGMENTS);
     }
 
     public static OTelLogsSourceConfig.OTelLogsSourceConfigBuilder createBuilderForConfigWithSsl() {

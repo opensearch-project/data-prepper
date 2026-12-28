@@ -144,7 +144,8 @@ public class OTelLogsSource implements Source<Record<Object>> {
         oTelLogsSourceConfig.validateAndInitializeCertAndKeyFileInS3();
         this.requestAcknowledgementHandler = oTelLogsSourceConfig.isAcknowledgmentsEnabled()
                 ? new RequestAcknowledgementHandler(acknowledgementSetManager,
-                        Duration.ofMillis(oTelLogsSourceConfig.getRequestTimeoutInMillis()), pluginMetrics)
+                        Duration.ofMillis(oTelLogsSourceConfig.getRequestTimeoutInMillis()),
+                        oTelLogsSourceConfig.getMaxPendingAcknowledgments(), pluginMetrics)
                 : null;
         this.oTelLogsSourceConfig = oTelLogsSourceConfig;
         this.pluginMetrics = pluginMetrics;

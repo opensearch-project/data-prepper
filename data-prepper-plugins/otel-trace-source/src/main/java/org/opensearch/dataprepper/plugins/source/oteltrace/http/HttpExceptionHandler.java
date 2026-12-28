@@ -20,6 +20,7 @@ import org.opensearch.dataprepper.exceptions.BadRequestException;
 import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.exceptions.NegativeAcknowledgementException;
 import org.opensearch.dataprepper.exceptions.RequestCancelledException;
+import org.opensearch.dataprepper.exceptions.PendingRequestsLimitExceededException;
 import org.opensearch.dataprepper.exceptions.SourceShuttingDownException;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.buffer.SizeOverflowException;
@@ -120,6 +121,8 @@ public class HttpExceptionHandler implements ExceptionHandlerFunction {
             badRequestsCounter.increment();
             return new StatusHolder(createStatus(Status.Code.INVALID_ARGUMENT, InvalidRequestExceptions.COMPRESSED_FRAME_MESSAGE),
                     createHttpStatusFromProtoBufStatus(Status.Code.INVALID_ARGUMENT));
+        } else if (e instanceof PendingRequestsLimitExceededException) {
+            return new StatusHolder(createRetryableStatus(e), HttpStatus.TOO_MANY_REQUESTS);
         } else if (e instanceof NegativeAcknowledgementException) {
             return new StatusHolder(createRetryableStatus(e), HttpStatus.TOO_MANY_REQUESTS);
         } else if (e instanceof SourceShuttingDownException) {

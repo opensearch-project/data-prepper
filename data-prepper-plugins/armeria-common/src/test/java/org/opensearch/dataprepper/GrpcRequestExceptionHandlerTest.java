@@ -29,6 +29,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.dataprepper.exceptions.BadRequestException;
 import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.exceptions.NegativeAcknowledgementException;
+import org.opensearch.dataprepper.exceptions.PendingRequestsLimitExceededException;
 import org.opensearch.dataprepper.exceptions.RequestCancelledException;
 import org.opensearch.dataprepper.exceptions.SourceShuttingDownException;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
@@ -144,6 +145,20 @@ public class GrpcRequestExceptionHandlerTest {
                 exceptionFactory.apply(exceptionMessage), metadata);
 
         assertThat(status.getCode(), equalTo(Status.Code.UNAVAILABLE));
+        assertThat(status.getDescription(), equalTo(exceptionMessage));
+        verify(metadata).put(ArgumentMatchers.eq(GRPC_STATUS_DETAILS_BIN_KEY), this.status.capture());
+        assertThat(this.status.getValue().getDetailsList().stream().anyMatch(detail -> detail.is(RetryInfo.class)), equalTo(true));
+        verifyNoInteractions(internalServerErrorCounter);
+    }
+
+    @Test
+    public void apply_with_pending_requests_limit_exceeded_returns_resource_exhausted_with_retry_info() {
+        final String exceptionMessage = UUID.randomUUID().toString();
+
+        final Status status = grpcRequestExceptionHandler.apply(requestContext, Status.UNKNOWN,
+                new PendingRequestsLimitExceededException(exceptionMessage), metadata);
+
+        assertThat(status.getCode(), equalTo(Status.Code.RESOURCE_EXHAUSTED));
         assertThat(status.getDescription(), equalTo(exceptionMessage));
         verify(metadata).put(ArgumentMatchers.eq(GRPC_STATUS_DETAILS_BIN_KEY), this.status.capture());
         assertThat(this.status.getValue().getDetailsList().stream().anyMatch(detail -> detail.is(RetryInfo.class)), equalTo(true));

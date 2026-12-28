@@ -21,6 +21,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.InOrder;
@@ -28,6 +29,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.dataprepper.exceptions.NegativeAcknowledgementException;
 import org.opensearch.dataprepper.exceptions.SourceShuttingDownException;
+import org.opensearch.dataprepper.exceptions.PendingRequestsLimitExceededException;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSet;
 import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManager;
@@ -60,6 +62,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -80,6 +83,8 @@ class RequestAcknowledgementHandlerTest {
     private Counter requestsNegativelyAcknowledgedCounter;
     @Mock
     private Counter requestsRejectedShuttingDownCounter;
+    @Mock
+    private Counter requestsRejectedPendingAcknowledgementsCounter;
     @Mock
     private ServiceRequestContext requestContext;
     @Mock
@@ -111,6 +116,17 @@ class RequestAcknowledgementHandlerTest {
         return new RequestAcknowledgementHandler(acknowledgementSetManager, REQUEST_TIMEOUT, pluginMetrics);
     }
 
+    private RequestAcknowledgementHandler createObjectUnderTest(final int maxPendingRequests) {
+        when(pluginMetrics.counter(RequestAcknowledgementHandler.REQUESTS_ACKNOWLEDGED)).thenReturn(requestsAcknowledgedCounter);
+        when(pluginMetrics.counter(RequestAcknowledgementHandler.REQUESTS_NEGATIVELY_ACKNOWLEDGED))
+                .thenReturn(requestsNegativelyAcknowledgedCounter);
+        when(pluginMetrics.counter(RequestAcknowledgementHandler.REQUESTS_REJECTED_SHUTTING_DOWN))
+                .thenReturn(requestsRejectedShuttingDownCounter);
+        when(pluginMetrics.counter(RequestAcknowledgementHandler.REQUESTS_REJECTED_PENDING_ACKNOWLEDGEMENTS))
+                .thenReturn(requestsRejectedPendingAcknowledgementsCounter);
+        return new RequestAcknowledgementHandler(acknowledgementSetManager, REQUEST_TIMEOUT, maxPendingRequests, pluginMetrics);
+    }
+
     private void stubAcknowledgementSet() {
         when(acknowledgementSetManager.create(callbackCaptor.capture(), any(Duration.class), anyBoolean())).thenReturn(acknowledgementSet);
         when(requestContext.log()).thenReturn(requestLogAccess);
@@ -135,6 +151,40 @@ class RequestAcknowledgementHandlerTest {
     void constructor_with_null_argument_throws(final AcknowledgementSetManager manager, final Duration timeout,
                                                final PluginMetrics metrics) {
         assertThrows(NullPointerException.class, () -> new RequestAcknowledgementHandler(manager, timeout, metrics));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void constructor_with_max_pending_requests_below_one_throws(final int maxPendingRequests) {
+        assertThrows(IllegalArgumentException.class,
+                () -> new RequestAcknowledgementHandler(acknowledgementSetManager, REQUEST_TIMEOUT, maxPendingRequests, pluginMetrics));
+    }
+
+    @Test
+    void create_with_max_pending_requests_waiting_throws_and_counts_the_rejection() {
+        stubAcknowledgementSet();
+        final RequestAcknowledgementHandler objectUnderTest = createObjectUnderTest(1);
+        objectUnderTest.create(requestContext, Collections.emptyList());
+
+        assertThrows(PendingRequestsLimitExceededException.class,
+                () -> objectUnderTest.create(requestContext, Collections.emptyList()));
+
+        verify(requestsRejectedPendingAcknowledgementsCounter).increment();
+        verify(acknowledgementSetManager, times(1)).create(any(), any(Duration.class), anyBoolean());
+        assertThat(pendingRequestsGaugeValue(), equalTo(1.0));
+    }
+
+    @Test
+    void create_after_a_waiting_request_completes_accepts_the_request() {
+        stubAcknowledgementSet();
+        final RequestAcknowledgementHandler objectUnderTest = createObjectUnderTest(1);
+        objectUnderTest.create(requestContext, Collections.emptyList());
+        requestCompleted.complete(mock(RequestLog.class));
+
+        objectUnderTest.create(requestContext, Collections.emptyList());
+
+        verify(acknowledgementSetManager, times(2)).create(any(), any(Duration.class), anyBoolean());
+        verifyNoInteractions(requestsRejectedPendingAcknowledgementsCounter);
     }
 
     @Test

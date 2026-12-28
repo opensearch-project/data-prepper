@@ -124,7 +124,8 @@ public class OTelTraceSource implements Source<Record<Object>> {
         oTelTraceSourceConfig.validateAndInitializeCertAndKeyFileInS3();
         this.requestAcknowledgementHandler = oTelTraceSourceConfig.isAcknowledgmentsEnabled()
                 ? new RequestAcknowledgementHandler(acknowledgementSetManager,
-                        Duration.ofMillis(oTelTraceSourceConfig.getRequestTimeoutInMillis()), pluginMetrics)
+                        Duration.ofMillis(oTelTraceSourceConfig.getRequestTimeoutInMillis()),
+                        oTelTraceSourceConfig.getMaxPendingAcknowledgments(), pluginMetrics)
                 : null;
         this.oTelTraceSourceConfig = oTelTraceSourceConfig;
         this.pluginMetrics = pluginMetrics;

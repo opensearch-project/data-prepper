@@ -117,7 +117,8 @@ public class OTelMetricsSource implements Source<Record<? extends Metric>> {
         oTelMetricsSourceConfig.validateAndInitializeCertAndKeyFileInS3();
         this.requestAcknowledgementHandler = oTelMetricsSourceConfig.isAcknowledgmentsEnabled()
                 ? new RequestAcknowledgementHandler(acknowledgementSetManager,
-                        Duration.ofMillis(oTelMetricsSourceConfig.getRequestTimeoutInMillis()), pluginMetrics)
+                        Duration.ofMillis(oTelMetricsSourceConfig.getRequestTimeoutInMillis()),
+                        oTelMetricsSourceConfig.getMaxPendingAcknowledgments(), pluginMetrics)
                 : null;
         this.oTelMetricsSourceConfig = oTelMetricsSourceConfig;
         this.pluginMetrics = pluginMetrics;

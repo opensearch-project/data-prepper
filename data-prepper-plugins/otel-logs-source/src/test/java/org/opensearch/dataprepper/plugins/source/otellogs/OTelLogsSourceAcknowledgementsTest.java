@@ -111,16 +111,25 @@ class OTelLogsSourceAcknowledgementsTest {
     }
 
     private OTelLogsSource createObjectUnderTest(final int requestTimeoutMillis) {
+        return createObjectUnderTest(requestTimeoutMillis, OTelLogsSourceConfig.DEFAULT_MAX_PENDING_ACKNOWLEDGMENTS);
+    }
+
+    private OTelLogsSource createObjectUnderTest(final int requestTimeoutMillis, final int maxPendingAcknowledgments) {
         final OTelLogsSourceConfig config = createDefaultConfigBuilder()
                 .httpPath(HTTP_PATH)
                 .acknowledgments(true)
                 .requestTimeoutInMillis(requestTimeoutMillis)
+                .maxPendingAcknowledgments(maxPendingAcknowledgments)
                 .build();
         return new OTelLogsSource(config, PluginMetrics.fromNames("otel_logs", "pipeline"), pluginFactory, pipelineDescription,
                 acknowledgementSetManager, null);
     }
 
     private void startObjectUnderTest(final int requestTimeoutMillis) {
+        startObjectUnderTest(requestTimeoutMillis, OTelLogsSourceConfig.DEFAULT_MAX_PENDING_ACKNOWLEDGMENTS);
+    }
+
+    private void startObjectUnderTest(final int requestTimeoutMillis, final int maxPendingAcknowledgments) {
         when(pluginFactory.loadPlugin(eq(GrpcAuthenticationProvider.class), any(PluginSetting.class))).thenReturn(authenticationProvider);
         when(acknowledgementSetManager.create(any(), any(Duration.class), anyBoolean())).thenAnswer(invocation -> {
             callbacks.add(invocation.getArgument(0));
@@ -128,7 +137,7 @@ class OTelLogsSourceAcknowledgementsTest {
             acknowledgementSets.add(acknowledgementSet);
             return acknowledgementSet;
         });
-        objectUnderTest = createObjectUnderTest(requestTimeoutMillis);
+        objectUnderTest = createObjectUnderTest(requestTimeoutMillis, maxPendingAcknowledgments);
         objectUnderTest.start(buffer);
     }
 
@@ -183,6 +192,36 @@ class OTelLogsSourceAcknowledgementsTest {
         final StatusRuntimeException exception = assertThrows(StatusRuntimeException.class, () -> createGrpcClient().export(createRequest()));
 
         assertThat(exception.getStatus().getCode(), equalTo(Status.Code.RESOURCE_EXHAUSTED));
+    }
+
+    @Test
+    void grpc_request_while_max_pending_acknowledgments_wait_returns_resource_exhausted() throws Exception {
+        startObjectUnderTest(REQUEST_TIMEOUT_MILLIS, 1);
+        final CompletableFuture<ExportLogsServiceResponse> waitingResponse =
+                CompletableFuture.supplyAsync(() -> createGrpcClient().export(createRequest()));
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(callbacks, hasSize(1)));
+
+        final StatusRuntimeException exception = assertThrows(StatusRuntimeException.class, () -> createGrpcClient().export(createRequest()));
+
+        assertThat(exception.getStatus().getCode(), equalTo(Status.Code.RESOURCE_EXHAUSTED));
+        assertThat(callbacks, hasSize(1));
+        callbacks.get(0).accept(true);
+        assertThat(waitingResponse.get(TIMEOUT_SECONDS, TimeUnit.SECONDS), notNullValue());
+    }
+
+    @Test
+    void http_request_while_max_pending_acknowledgments_wait_returns_too_many_requests_with_retry_after() throws Exception {
+        startObjectUnderTest(REQUEST_TIMEOUT_MILLIS, 1);
+        final CompletableFuture<AggregatedHttpResponse> waitingResponse = sendHttpRequest();
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(callbacks, hasSize(1)));
+
+        final AggregatedHttpResponse rejectedResponse = sendHttpRequest().get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+        assertThat(rejectedResponse.status(), equalTo(HttpStatus.TOO_MANY_REQUESTS));
+        assertThat(rejectedResponse.headers().get(HttpHeaderNames.RETRY_AFTER), notNullValue());
+        assertThat(callbacks, hasSize(1));
+        callbacks.get(0).accept(true);
+        assertThat(waitingResponse.get(TIMEOUT_SECONDS, TimeUnit.SECONDS).status(), equalTo(HttpStatus.OK));
     }
 
     @Test

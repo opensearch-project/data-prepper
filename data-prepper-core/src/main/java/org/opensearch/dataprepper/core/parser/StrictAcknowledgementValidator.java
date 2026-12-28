@@ -14,6 +14,7 @@ import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.peerforwarder.RequiresPeerForwarding;
 import org.opensearch.dataprepper.model.processor.Processor;
 import org.opensearch.dataprepper.model.sink.Sink;
+import org.opensearch.dataprepper.plugins.sink.NoopSink;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -41,6 +42,8 @@ class StrictAcknowledgementValidator {
             "which cannot track acknowledgments for the source. Use an event buffer or disable acknowledgments.";
     private static final String SINK_PROBLEM_FORMAT = "Sink [%s] in pipeline [%s] does not send events it cannot write " +
             "to the failure pipeline or to a DLQ. Use a sink that does or disable acknowledgments.";
+    private static final String DISCARDING_SINK_PROBLEM_FORMAT = "Sink [%s] in pipeline [%s] discards events and acknowledges them " +
+            "as written. Use a sink that writes the events or disable acknowledgments.";
     private static final String FAILURE_PIPELINE_PROBLEM_FORMAT = "Acknowledgments in pipeline [%s] require the failure pipeline [%s] " +
             "without a source. Define it or disable acknowledgments.";
 
@@ -80,7 +83,9 @@ class StrictAcknowledgementValidator {
     }
 
     void recordSink(final String pipelineName, final String sinkName, final Sink sink) {
-        if (!sink.handlesFailedEvents()) {
+        if (sink instanceof NoopSink) {
+            problemsFor(pipelineName).add(format(DISCARDING_SINK_PROBLEM_FORMAT, sinkName, pipelineName));
+        } else if (!sink.handlesFailedEvents()) {
             sinkProblemsByPipeline.computeIfAbsent(pipelineName, name -> new LinkedHashSet<>())
                     .add(format(SINK_PROBLEM_FORMAT, sinkName, pipelineName));
         }

@@ -14,6 +14,7 @@ import com.linecorp.armeria.server.ServiceRequestContext;
 import io.grpc.stub.StreamObserver;
 import io.micrometer.core.instrument.Counter;
 import org.opensearch.dataprepper.exceptions.NegativeAcknowledgementException;
+import org.opensearch.dataprepper.exceptions.PendingRequestsLimitExceededException;
 import org.opensearch.dataprepper.exceptions.SourceShuttingDownException;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSet;
@@ -45,14 +46,18 @@ public class RequestAcknowledgementHandler {
     public static final String REQUESTS_NEGATIVELY_ACKNOWLEDGED = "requestsNegativelyAcknowledged";
     public static final String REQUESTS_REJECTED_SHUTTING_DOWN = "requestsRejectedShuttingDown";
     public static final String REQUESTS_PENDING_ACKNOWLEDGEMENT = "requestsPendingAcknowledgement";
+    public static final String REQUESTS_REJECTED_PENDING_ACKNOWLEDGEMENTS = "requestsRejectedPendingAcknowledgements";
     private static final String NEGATIVE_ACKNOWLEDGEMENT_MESSAGE = "The events in the request were not written to the sinks. Retry the request.";
     private static final String SHUTTING_DOWN_MESSAGE = "The source is shutting down. Retry the request.";
+    private static final String PENDING_REQUESTS_LIMIT_MESSAGE = "Too many requests are waiting for acknowledgements. Retry the request.";
 
     private final AcknowledgementSetManager acknowledgementSetManager;
     private final Duration requestTimeout;
     private final Counter requestsAcknowledgedCounter;
     private final Counter requestsNegativelyAcknowledgedCounter;
     private final Counter requestsRejectedShuttingDownCounter;
+    private final Counter requestsRejectedPendingAcknowledgementsCounter;
+    private final int maxPendingRequests;
     private final AtomicInteger pendingRequests;
     private final Object pendingRequestsLock;
     private volatile boolean shuttingDown;
@@ -67,12 +72,32 @@ public class RequestAcknowledgementHandler {
     public RequestAcknowledgementHandler(final AcknowledgementSetManager acknowledgementSetManager,
                                          final Duration requestTimeout,
                                          final PluginMetrics pluginMetrics) {
+        this(acknowledgementSetManager, requestTimeout, Integer.MAX_VALUE, pluginMetrics);
+    }
+
+    /**
+     * Creates a handler that rejects requests while the maximum number of requests is waiting for acknowledgements.
+     *
+     * @param acknowledgementSetManager the manager that creates one acknowledgement set per request
+     * @param requestTimeout the server request timeout, used as the acknowledgement set expiry
+     * @param maxPendingRequests the maximum number of requests that can wait for acknowledgements
+     * @param pluginMetrics the metrics of the source
+     */
+    public RequestAcknowledgementHandler(final AcknowledgementSetManager acknowledgementSetManager,
+                                         final Duration requestTimeout,
+                                         final int maxPendingRequests,
+                                         final PluginMetrics pluginMetrics) {
+        if (maxPendingRequests < 1) {
+            throw new IllegalArgumentException("maxPendingRequests must be at least 1");
+        }
+        this.maxPendingRequests = maxPendingRequests;
         this.acknowledgementSetManager = Objects.requireNonNull(acknowledgementSetManager);
         this.requestTimeout = Objects.requireNonNull(requestTimeout);
         Objects.requireNonNull(pluginMetrics);
         requestsAcknowledgedCounter = pluginMetrics.counter(REQUESTS_ACKNOWLEDGED);
         requestsNegativelyAcknowledgedCounter = pluginMetrics.counter(REQUESTS_NEGATIVELY_ACKNOWLEDGED);
         requestsRejectedShuttingDownCounter = pluginMetrics.counter(REQUESTS_REJECTED_SHUTTING_DOWN);
+        requestsRejectedPendingAcknowledgementsCounter = pluginMetrics.counter(REQUESTS_REJECTED_PENDING_ACKNOWLEDGEMENTS);
         pendingRequests = new AtomicInteger();
         pendingRequestsLock = new Object();
         pluginMetrics.gauge(REQUESTS_PENDING_ACKNOWLEDGEMENT, pendingRequests, AtomicInteger::get);
@@ -86,10 +111,15 @@ public class RequestAcknowledgementHandler {
      * @param records the records the request writes to the buffer
      * @return the pending acknowledgement; call {@link PendingRequestAcknowledgement#complete()} after the buffer write
      * @throws SourceShuttingDownException if the source is shutting down
+     * @throws PendingRequestsLimitExceededException if the maximum number of requests is waiting for acknowledgements
      */
     public PendingRequestAcknowledgement create(final ServiceRequestContext requestContext,
                                                 final Collection<? extends Record<?>> records) {
-        pendingRequests.incrementAndGet();
+        if (pendingRequests.incrementAndGet() > maxPendingRequests) {
+            decrementPendingRequests();
+            requestsRejectedPendingAcknowledgementsCounter.increment();
+            throw new PendingRequestsLimitExceededException(PENDING_REQUESTS_LIMIT_MESSAGE);
+        }
         try {
             rejectIfShuttingDown();
         } catch (final SourceShuttingDownException e) {
