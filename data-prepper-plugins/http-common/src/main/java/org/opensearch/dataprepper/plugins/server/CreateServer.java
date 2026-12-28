@@ -334,6 +334,27 @@ public class CreateServer {
             final ArmeriaHttpAuthenticationProvider authenticationProvider,
             final ExceptionHandlerFunction httpRequestExceptionHandler, final Object logService,
             final Supplier<String> retryAfterSupplier) {
+        return createHTTPServer(buffer, certificateProviderFactory, authenticationProvider, httpRequestExceptionHandler,
+                logService, retryAfterSupplier, null);
+    }
+
+    /**
+     * Creates the HTTP server of an HTTP source that rejects requests while the circuit breaker is open.
+     *
+     * @param buffer the buffer of the source
+     * @param certificateProviderFactory the certificate provider factory
+     * @param authenticationProvider the authentication provider
+     * @param httpRequestExceptionHandler the exception handler of the service
+     * @param logService the annotated service
+     * @param retryAfterSupplier supplies the Retry-After value for throttled requests, or null for no header
+     * @param circuitBreaker the circuit breaker, or null to accept requests regardless of memory pressure
+     * @return the server
+     */
+    public Server createHTTPServer(final Buffer<Record<Log>> buffer,
+            final CertificateProviderFactory certificateProviderFactory,
+            final ArmeriaHttpAuthenticationProvider authenticationProvider,
+            final ExceptionHandlerFunction httpRequestExceptionHandler, final Object logService,
+            final Supplier<String> retryAfterSupplier, final CircuitBreaker circuitBreaker) {
         final ServerBuilder sb = Server.builder();
 
         sb.disableServerHeader();
@@ -364,6 +385,9 @@ public class CreateServer {
         }
 
         sb.maxNumConnections(serverConfiguration.getMaxConnectionCount());
+        if (circuitBreaker != null) {
+            configureCircuitBreaker(sb, circuitBreaker);
+        }
         sb.requestTimeout(Duration.ofMillis(serverConfiguration.getRequestTimeoutInMillis()));
         if (serverConfiguration.getMaxRequestLength() != null) {
             sb.maxRequestLength(serverConfiguration.getMaxRequestLength().getBytes());

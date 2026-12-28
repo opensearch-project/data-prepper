@@ -16,6 +16,7 @@ import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.acknowledgements.AcknowledgementSetManager;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPlugin;
 import org.opensearch.dataprepper.model.annotations.DataPrepperPluginConstructor;
+import org.opensearch.dataprepper.model.breaker.CircuitBreaker;
 import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.codec.ByteDecoder;
 import org.opensearch.dataprepper.model.codec.InputCodec;
@@ -65,15 +66,23 @@ public class HTTPSource implements Source<Record<Log>> {
     private final RequestAcknowledgementHandler requestAcknowledgementHandler;
     private final HttpAcknowledgementExceptionHandler acknowledgementExceptionHandler;
     private final RetryInfoCalculator retryInfoCalculator;
+    private final CircuitBreaker circuitBreaker;
 
     public HTTPSource(final HTTPSourceConfig sourceConfig, final PluginMetrics pluginMetrics, final PluginFactory pluginFactory,
                       final PipelineDescription pipelineDescription) {
-        this(sourceConfig, pluginMetrics, pluginFactory, pipelineDescription, null);
+        this(sourceConfig, pluginMetrics, pluginFactory, pipelineDescription, null, null);
+    }
+
+    public HTTPSource(final HTTPSourceConfig sourceConfig, final PluginMetrics pluginMetrics, final PluginFactory pluginFactory,
+                      final PipelineDescription pipelineDescription, final AcknowledgementSetManager acknowledgementSetManager) {
+        this(sourceConfig, pluginMetrics, pluginFactory, pipelineDescription, acknowledgementSetManager, null);
     }
 
     @DataPrepperPluginConstructor
     public HTTPSource(final HTTPSourceConfig sourceConfig, final PluginMetrics pluginMetrics, final PluginFactory pluginFactory,
-                      final PipelineDescription pipelineDescription, final AcknowledgementSetManager acknowledgementSetManager) {
+                      final PipelineDescription pipelineDescription, final AcknowledgementSetManager acknowledgementSetManager,
+                      final CircuitBreaker circuitBreaker) {
+        this.circuitBreaker = circuitBreaker;
         this.sourceConfig = sourceConfig;
         this.pluginMetrics = pluginMetrics;
         this.pipelineName = pipelineDescription.getPipelineName();
@@ -148,10 +157,10 @@ public class HTTPSource implements Source<Record<Log>> {
             if (acknowledgementExceptionHandler != null) {
                 final Supplier<String> retryAfterSupplier = () -> RetryInfoCalculator.retryAfterSecondsFromDelay(retryInfoCalculator.nextDelay());
                 server = createServer.createHTTPServer(buffer, certificateProviderFactory, authenticationProvider,
-                        acknowledgementExceptionHandler, logHTTPService, retryAfterSupplier);
+                        acknowledgementExceptionHandler, logHTTPService, retryAfterSupplier, circuitBreaker);
             } else {
                 server = createServer.createHTTPServer(buffer, certificateProviderFactory, authenticationProvider,
-                        httpRequestExceptionHandler, logHTTPService);
+                        httpRequestExceptionHandler, logHTTPService, null, circuitBreaker);
             }
             pluginMetrics.gauge(SERVER_CONNECTIONS, server, Server::numConnections);
         }

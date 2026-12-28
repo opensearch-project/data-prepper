@@ -88,6 +88,7 @@ import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
@@ -352,6 +353,64 @@ class HTTPSourceTest {
         final Measurement requestProcessDurationMax = MetricsTestUtil.getMeasurementFromList(
                 requestProcessDurationMeasurements, Statistic.MAX);
         assertTrue(requestProcessDurationMax.getValue() > 0);
+    }
+
+    @Test
+    public void request_with_open_circuit_breaker_returns_too_many_requests_with_retry_after_and_writes_nothing() {
+        HTTPSourceUnderTest = new HTTPSource(sourceConfig, pluginMetrics, pluginFactory, pipelineDescription, null, () -> true);
+        HTTPSourceUnderTest.start(testBuffer);
+
+        final AggregatedHttpResponse response = WebClient.of().execute(RequestHeaders.builder()
+                        .scheme(SessionProtocol.HTTP)
+                        .authority("127.0.0.1:2021")
+                        .method(HttpMethod.POST)
+                        .path("/log/ingest")
+                        .contentType(MediaType.JSON_UTF_8)
+                        .build(),
+                HttpData.ofUtf8("[{\"log\": \"somelog\"}]"))
+                .aggregate()
+                .join();
+
+        assertThat(response.status(), equalTo(HttpStatus.TOO_MANY_REQUESTS));
+        assertThat(response.headers().get(HttpHeaderNames.RETRY_AFTER), notNullValue());
+        assertThat(testBuffer.isEmpty(), equalTo(true));
+    }
+
+    @Test
+    public void health_check_with_open_circuit_breaker_returns_ok() {
+        HTTPSourceUnderTest = new HTTPSource(sourceConfig, pluginMetrics, pluginFactory, pipelineDescription, null, () -> true);
+        HTTPSourceUnderTest.start(testBuffer);
+
+        final AggregatedHttpResponse response = WebClient.of().execute(RequestHeaders.builder()
+                        .scheme(SessionProtocol.HTTP)
+                        .authority("127.0.0.1:2021")
+                        .method(HttpMethod.GET)
+                        .path("/health")
+                        .build())
+                .aggregate()
+                .join();
+
+        assertThat(response.status(), equalTo(HttpStatus.OK));
+    }
+
+    @Test
+    public void request_with_closed_circuit_breaker_returns_ok() {
+        HTTPSourceUnderTest = new HTTPSource(sourceConfig, pluginMetrics, pluginFactory, pipelineDescription, null, () -> false);
+        HTTPSourceUnderTest.start(testBuffer);
+
+        final AggregatedHttpResponse response = WebClient.of().execute(RequestHeaders.builder()
+                        .scheme(SessionProtocol.HTTP)
+                        .authority("127.0.0.1:2021")
+                        .method(HttpMethod.POST)
+                        .path("/log/ingest")
+                        .contentType(MediaType.JSON_UTF_8)
+                        .build(),
+                HttpData.ofUtf8("[{\"log\": \"somelog\"}]"))
+                .aggregate()
+                .join();
+
+        assertThat(response.status(), equalTo(HttpStatus.OK));
+        assertThat(testBuffer.isEmpty(), equalTo(false));
     }
 
     @Test
