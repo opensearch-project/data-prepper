@@ -8,6 +8,7 @@ package org.opensearch.dataprepper.plugins.source.otlp;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonPropertyDescription;
 import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
 import org.apache.commons.lang3.StringUtils;
 import org.opensearch.dataprepper.model.types.ByteCount;
@@ -46,6 +47,8 @@ public class OTLPSourceConfig {
   static final String COMPRESSION = "compression";
   static final String RETRY_INFO = "retry_info";
   static final String ACKNOWLEDGMENTS = "acknowledgments";
+  static final String MAX_PENDING_ACKNOWLEDGMENTS = "max_pending_acknowledgments";
+  static final int DEFAULT_MAX_PENDING_ACKNOWLEDGMENTS = 1024;
   static final int DEFAULT_REQUEST_TIMEOUT = 10; // in seconds
   static final int DEFAULT_PORT = 21893;
   static final int DEFAULT_THREAD_COUNT = 200;
@@ -152,6 +155,12 @@ public class OTLPSourceConfig {
   @JsonProperty(ACKNOWLEDGMENTS)
   @JsonPropertyDescription("When true, the source responds to a request only after the sinks acknowledge every event in it. Default is false.")
   private boolean acknowledgments = false;
+
+  @JsonProperty(MAX_PENDING_ACKNOWLEDGMENTS)
+  @JsonPropertyDescription("The maximum number of requests that can wait for acknowledgments. Further requests are rejected " +
+          "as retryable until a waiting request completes. Used only when acknowledgments is true. Default is 1024.")
+  @Min(1)
+  private int maxPendingAcknowledgments = DEFAULT_MAX_PENDING_ACKNOWLEDGMENTS;
 
   @JsonProperty("max_connection_age")
   @DurationMin(seconds = 1)
@@ -340,6 +349,10 @@ public class OTLPSourceConfig {
 
   public boolean isAcknowledgmentsEnabled() {
     return acknowledgments;
+  }
+
+  public int getMaxPendingAcknowledgments() {
+    return maxPendingAcknowledgments;
   }
 
   public Duration getMaxConnectionAge() {

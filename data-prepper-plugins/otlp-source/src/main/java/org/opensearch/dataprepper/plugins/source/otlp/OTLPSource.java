@@ -131,7 +131,8 @@ public class OTLPSource implements Source<Record<Object>> {
     otlpSourceConfig.validateAndInitializeCertAndKeyFileInS3();
     this.requestAcknowledgementHandler = otlpSourceConfig.isAcknowledgmentsEnabled()
         ? new RequestAcknowledgementHandler(acknowledgementSetManager,
-            Duration.ofMillis(otlpSourceConfig.getRequestTimeoutInMillis()), pluginMetrics)
+            Duration.ofMillis(otlpSourceConfig.getRequestTimeoutInMillis()),
+                        otlpSourceConfig.getMaxPendingAcknowledgments(), pluginMetrics)
                 : null;
     this.otlpSourceConfig = otlpSourceConfig;
     this.pluginMetrics = pluginMetrics;

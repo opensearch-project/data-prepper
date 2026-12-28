@@ -39,6 +39,7 @@ import org.opensearch.dataprepper.HttpRequestExceptionHandler;
 import org.opensearch.dataprepper.exceptions.BadRequestException;
 import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.exceptions.NegativeAcknowledgementException;
+import org.opensearch.dataprepper.exceptions.PendingRequestsLimitExceededException;
 import org.opensearch.dataprepper.exceptions.RequestCancelledException;
 import org.opensearch.dataprepper.exceptions.SourceShuttingDownException;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
@@ -256,6 +257,7 @@ class HttpExceptionHandlerTest {
     private static Stream<Arguments> acknowledgementExceptions() {
         return Stream.of(
                 Arguments.of(new NegativeAcknowledgementException(UUID.randomUUID().toString()), HttpStatus.TOO_MANY_REQUESTS),
+                Arguments.of(new PendingRequestsLimitExceededException(UUID.randomUUID().toString()), HttpStatus.TOO_MANY_REQUESTS),
                 Arguments.of(new SourceShuttingDownException(UUID.randomUUID().toString()), HttpStatus.SERVICE_UNAVAILABLE));
     }
 
