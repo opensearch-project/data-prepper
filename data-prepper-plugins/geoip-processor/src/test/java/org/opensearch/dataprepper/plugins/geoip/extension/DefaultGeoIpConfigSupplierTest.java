@@ -16,9 +16,12 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.CoreMatchers.instanceOf;
+import static org.hamcrest.CoreMatchers.sameInstance;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class DefaultGeoIpConfigSupplierTest {
@@ -47,6 +50,18 @@ class DefaultGeoIpConfigSupplierTest {
             assertThat(geoIPProcessorService.get(), instanceOf(GeoIPProcessorService.class));
             assertThat(geoIPProcessorService.get(), equalTo(mockedConstruction.constructed().get(0)));
         }
+    }
+
+    @Test
+    void getGeoIpProcessorService_initializes_databases_once_for_multiple_processors() {
+        final DefaultGeoIpConfigSupplier supplier = createObjectUnderTest();
+        verifyNoInteractions(geoIPDatabaseManager);
+
+        final GeoIPProcessorService first = supplier.getGeoIPProcessorService().orElseThrow();
+        final GeoIPProcessorService second = supplier.getGeoIPProcessorService().orElseThrow();
+
+        verify(geoIPDatabaseManager).initiateDatabaseDownload();
+        assertThat(second, sameInstance(first));
     }
 
     @Test
