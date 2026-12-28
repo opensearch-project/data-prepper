@@ -15,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -43,8 +44,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import org.apache.commons.lang3.RandomStringUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -405,6 +408,58 @@ public class SqsSinkBatchTest {
         assertThat(eventsFailedCount.get(), equalTo(numRecords));
         assertThat(requestsFailedCount.get(), equalTo(1));
         verify(eventHandle, times(0)).release(true);
+    }
+
+    @Test
+    void TestBatchSizeLimit_WithMaxMessageSizeAboveDefault() throws Exception {
+        final long estimatedSize = 300 * 1024;
+        when(sqsThresholdConfig.getMaxMessageSizeBytes()).thenReturn(1024 * 1024L);
+        batch = createObjectUnderTest();
+        final Event event = JacksonLog.builder()
+                .withData(Map.of("key", "a".repeat((int) estimatedSize)))
+                .withEventHandle(eventHandle)
+                .build();
+        for (int i = 0; i < 3; i++) {
+            assertFalse(batch.willExceedLimits(estimatedSize));
+            batch.addEntry(event, null, null, estimatedSize);
+        }
+
+        assertThat(batch.getEntries().size(), equalTo(3));
+        assertTrue(batch.willExceedLimits(estimatedSize));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-20, -3, -2, -1, 0, 1, 20})
+    void TestBatchNeverExceedsSqsLimit_WithLargestMaxMessageSize(final int offset) throws Exception {
+        final int sqsLimit = 1024 * 1024;
+        when(sqsThresholdConfig.getMaxMessageSizeBytes()).thenReturn((long) sqsLimit);
+        when(flushResponse.hasFailed()).thenReturn(false);
+        when(sqsClient.sendMessageBatch(any(SendMessageBatchRequest.class))).thenReturn(flushResponse);
+        batch = createObjectUnderTest();
+
+        final int messageOverhead = "{\"events\":[{\"key\":\"\"}]}".length();
+        final int firstSize = 500 * 1024;
+        final int secondSize = sqsLimit - firstSize + offset;
+        for (final int size : new int[]{firstSize, secondSize}) {
+            final Event event = JacksonLog.builder()
+                    .withData(Map.of("key", "a".repeat(size - messageOverhead)))
+                    .withEventHandle(eventHandle)
+                    .build();
+            final long estimatedSize = outputCodec.getEstimatedSize(event, new OutputCodecContext());
+            assertThat(estimatedSize, equalTo((long) size));
+            if (!batch.willExceedLimits(estimatedSize)) {
+                batch.addEntry(event, null, null, estimatedSize);
+            }
+        }
+        batch.setFlushReady();
+        assertTrue(batch.flushOnce());
+
+        final ArgumentCaptor<SendMessageBatchRequest> request = ArgumentCaptor.forClass(SendMessageBatchRequest.class);
+        verify(sqsClient).sendMessageBatch(request.capture());
+        final int sentBytes = request.getValue().entries().stream()
+                .mapToInt(entry -> entry.messageBody().getBytes(StandardCharsets.UTF_8).length)
+                .sum();
+        assertThat(sentBytes, lessThanOrEqualTo(sqsLimit));
     }
 
     private List<Record<Event>> getRecordList(int numberOfRecords) {

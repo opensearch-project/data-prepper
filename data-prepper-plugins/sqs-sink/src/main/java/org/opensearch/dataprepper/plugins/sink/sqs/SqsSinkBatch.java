@@ -37,7 +37,11 @@ import static org.opensearch.dataprepper.logging.DataPrepperMarkers.NOISY;
 public class SqsSinkBatch {
     private static final Logger LOG = LoggerFactory.getLogger(SqsSinkBatch.class);
     public static final int MAX_MESSAGES_PER_BATCH = 10;
-    public static final int MAX_BATCH_SIZE_BYTES = 256*1024;
+    public static final int DEFAULT_MAX_BATCH_SIZE_BYTES = 256*1024;
+    static final int SQS_MAX_REQUEST_SIZE_BYTES = 1024*1024;
+    // Room for what is not yet counted when an event is added: the closing bytes of the open message
+    // and the group and deduplication ids of the new one. SQS rejects the whole batch above its limit.
+    static final int REQUEST_SIZE_RESERVE_BYTES = 1024;
     private static final String SQS_FIFO_SUFFIX = ".fifo";
     private long lastFlushedTime;
     private Map<String, SqsSinkBatchEntry> entries;
@@ -45,6 +49,7 @@ public class SqsSinkBatch {
     private boolean fifoQueue;
     private String queueUrl;
     private final long maxMessageSize;
+    private final long maxBatchSize;
     private final int maxEvents;
     private final OutputCodecContext codecContext;
     private final OutputCodec codec;
@@ -65,6 +70,8 @@ public class SqsSinkBatch {
                         final BiConsumer<SqsSinkBatchEntry, String> addToDLQList) {
         this.bufferFactory = bufferFactory;
         this.maxMessageSize = thresholdConfig.getMaxMessageSizeBytes();
+        this.maxBatchSize = Math.min(Math.max(DEFAULT_MAX_BATCH_SIZE_BYTES, maxMessageSize),
+                SQS_MAX_REQUEST_SIZE_BYTES - REQUEST_SIZE_RESERVE_BYTES);
         this.maxEvents = thresholdConfig.getMaxEventsPerMessage();
         this.addToDLQList = addToDLQList;
         this.codec = codec;
@@ -89,7 +96,7 @@ public class SqsSinkBatch {
     }
 
     public boolean willExceedLimits(long estimatedSize) {
-        if (getCurrentBatchSize() + estimatedSize > MAX_BATCH_SIZE_BYTES) {
+        if (!entries.isEmpty() && getCurrentBatchSize() + estimatedSize > maxBatchSize) {
             return true;
         }
         if (currentBatchEntry != null) {

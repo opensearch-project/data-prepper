@@ -323,6 +323,42 @@ class SqsSinkServiceTest {
         assertThat(requestsSuccessCount.get(), equalTo(0));
     }
 
+    @Test
+    void TestLargeRecordIsSentWhenMaxMessageSizeAllowsIt() {
+        when(thresholdConfig.getMaxMessageSizeBytes()).thenReturn(1024 * 1024L);
+        SqsSinkService sqsSinkService = createObjectUnderTest();
+
+        sqsSinkService.execute(List.of(getLargeRecord(300 * 1024)));
+
+        await().atMost(Duration.ofSeconds(30))
+                .untilAsserted(() -> {
+            sqsSinkService.execute(Collections.emptyList());
+            assertThat(eventsSuccessCount.get(), equalTo(1));
+        });
+        assertThat(requestsSuccessCount.get(), equalTo(1));
+        verify(dlqPushHandler, never()).perform(any());
+    }
+
+    @Test
+    void TestRecordAboveConfiguredMaxMessageSizeToDLQ() {
+        when(thresholdConfig.getMaxMessageSizeBytes()).thenReturn(1024 * 1024L);
+        SqsSinkService sqsSinkService = createObjectUnderTest();
+
+        sqsSinkService.execute(List.of(getLargeRecord(1024 * 1024)));
+
+        assertThat(eventsSuccessCount.get(), equalTo(0));
+        verify(dlqPushHandler, times(1)).perform(any());
+    }
+
+    @Test
+    void TestSmallMaxMessageSizeDoesNotLowerMaxEventSize() {
+        when(thresholdConfig.getMaxMessageSizeBytes()).thenReturn(1024L);
+        SqsSinkService sqsSinkService = createObjectUnderTest();
+
+        assertFalse(sqsSinkService.exceedsMaxEventSizeThreshold(256 * 1024));
+        assertTrue(sqsSinkService.exceedsMaxEventSizeThreshold(256 * 1024 + 1));
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {20, 40, 60, 80})
     void TestExecuteWithOneBatch_SuccessfulFlush_DynamicQUrl(int numRecords) throws Exception {
