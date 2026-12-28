@@ -20,6 +20,7 @@ import org.opensearch.dataprepper.model.event.Event;
 import org.opensearch.dataprepper.model.plugin.PluginFactory;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.plugins.ml_inference.processor.common.MLBatchJobCreator;
+import org.opensearch.dataprepper.plugins.ml_inference.processor.common.MLBatchJobCreatorFactory;
 import io.micrometer.core.instrument.Counter;
 import org.opensearch.dataprepper.plugins.ml_inference.processor.configuration.AwsAuthenticationOptions;
 import org.opensearch.dataprepper.plugins.ml_inference.processor.configuration.ServiceName;
@@ -32,7 +33,12 @@ import java.util.Collections;
 import java.util.List;
 
 
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.sameInstance;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -105,6 +111,14 @@ public class MLProcessorTest {
     }
 
     @Test
+    void constructor_with_null_configuration_throws_with_a_clear_message() {
+        final NullPointerException exception = assertThrows(NullPointerException.class,
+                () -> new MLProcessor(null, pluginMetrics, pluginFactory, pluginSetting, awsCredentialsSupplier, expressionEvaluator));
+
+        assertThat(exception.getMessage(), equalTo("mlProcessorConfig must not be null"));
+    }
+
+    @Test
     void testDoExecute_WithValidRecords() throws Exception {
         Event event = mock(Event.class);
         Record<Event> record = new Record<>(event);
@@ -161,6 +175,18 @@ public class MLProcessorTest {
     }
 
     @Test
+    void shutdown_removes_the_shared_job_creator_of_the_processor() {
+        final MLBatchJobCreator sharedJobCreator = MLBatchJobCreatorFactory.getJobCreator(
+                ServiceName.SAGEMAKER, mlProcessorConfig, awsCredentialsSupplier, pluginMetrics, null);
+
+        mlProcessor.shutdown();
+
+        assertThat(MLBatchJobCreatorFactory.getJobCreator(
+                ServiceName.SAGEMAKER, mlProcessorConfig, awsCredentialsSupplier, pluginMetrics, null),
+                not(sameInstance(sharedJobCreator)));
+    }
+
+    @Test
     void testShutdownMethods() {
         when(mlBatchJobCreator.isReadyForShutdown()).thenReturn(true);
 
@@ -173,5 +199,10 @@ public class MLProcessorTest {
         verify(mlBatchJobCreator).prepareForShutdown();
         verify(mlBatchJobCreator).shutdown();
 
+    }
+
+    @Test
+    void holdsEvents_returns_true() {
+        assertThat(mlProcessor.holdsEvents(), equalTo(true));
     }
 }

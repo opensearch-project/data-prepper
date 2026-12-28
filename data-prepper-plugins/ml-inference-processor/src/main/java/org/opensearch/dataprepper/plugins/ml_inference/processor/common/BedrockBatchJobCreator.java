@@ -19,12 +19,14 @@ import org.opensearch.dataprepper.plugins.ml_inference.processor.exception.MLBat
 
 import java.net.HttpURLConnection;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.opensearch.dataprepper.logging.DataPrepperMarkers.NOISY;
@@ -78,7 +80,7 @@ public class BedrockBatchJobCreator extends AbstractBatchJobCreator {
 
         if (!failedRecords.isEmpty()) {
             pushToDlq(dlqObjects);
-            numberOfRecordsFailedCounter.increment(dlqObjects.size());
+            numberOfRecordsFailedCounter.increment(failedRecords.size());
 
             throw new MLBatchJobException(
                     String.format("Failed to process %d records out of %d total records",
@@ -155,7 +157,7 @@ public class BedrockBatchJobCreator extends AbstractBatchJobCreator {
         long currentTime = System.currentTimeMillis();
         long timeSinceLastRetry = currentTime - lastRetryTimestamp;
 
-        if (timeSinceLastRetry < retryIntervalMillis) {
+        if (!isShuttingDown() && timeSinceLastRetry < retryIntervalMillis) {
             LOG.debug("Skipping retry processing. Only {}ms passed since last retry (need {}ms)",
                     timeSinceLastRetry, retryIntervalMillis);
             return;
@@ -255,7 +257,11 @@ public class BedrockBatchJobCreator extends AbstractBatchJobCreator {
         }
 
         handleExpiredRecords(expiredRecords, resultRecords);
-        retryThrottledRecords(recordsToRetry, resultRecords);
+        if (isShuttingDown()) {
+            failThrottledRecordsAtShutdown(recordsToRetry, resultRecords);
+        } else {
+            retryThrottledRecords(recordsToRetry, resultRecords);
+        }
     }
 
     private void retryThrottledRecords(List<RetryRecord> recordsToRetry, List<Record<Event>> resultRecords) {
@@ -273,36 +279,48 @@ public class BedrockBatchJobCreator extends AbstractBatchJobCreator {
         );
     }
 
-    private void handleExpiredRecords(List<RetryRecord> expiredRecords, List<Record<Event>> resultRecords) {
-        if (expiredRecords.isEmpty()) {
+    private void failThrottledRecordsAtShutdown(final Collection<RetryRecord> throttledAtShutdown, final List<Record<Event>> resultRecords) {
+        if (throttledAtShutdown.isEmpty()) {
             return;
         }
 
-        List<Record<Event>> failedRecords = new ArrayList<>();
-        List<DlqObject> dlqObjects = new ArrayList<>();
+        LOG.warn(THROTTLED_AT_SHUTDOWN_LOG_FORMAT, throttledAtShutdown.size());
+        final MLBatchJobException throttledAtShutdownException = new MLBatchJobException(TOO_MANY_REQUESTS, THROTTLED_AT_SHUTDOWN_MESSAGE);
+        failRetryRecords(throttledAtShutdown, resultRecords, retryRecord -> throttledAtShutdownException, TOO_MANY_REQUESTS);
+    }
 
-        for (RetryRecord expiredRecord : expiredRecords) {
-            String errorMessage = String.format(
+    private void handleExpiredRecords(List<RetryRecord> expiredRecords, List<Record<Event>> resultRecords) {
+        failRetryRecords(expiredRecords, resultRecords, expiredRecord -> {
+            final String errorMessage = String.format(
                     "Record expired after %d retries over %d minutes",
                     expiredRecord.getRetryCount(),
                     maxRetryTimeWindow / 60000
             );
-
             LOG.error(NOISY, "Record expired from throttle queue: {}", errorMessage);
+            return new MLBatchJobException(HttpURLConnection.HTTP_CLIENT_TIMEOUT, errorMessage);
+        }, HttpURLConnection.HTTP_CLIENT_TIMEOUT);
+    }
 
+    private void failRetryRecords(final Collection<RetryRecord> retryRecords,
+                                  final List<Record<Event>> resultRecords,
+                                  final Function<RetryRecord, MLBatchJobException> exceptionForRecord,
+                                  final int statusCode) {
+        final List<Record<Event>> failedRecords = new ArrayList<>();
+        final List<DlqObject> dlqObjects = new ArrayList<>();
+        for (final RetryRecord retryRecord : retryRecords) {
             handleFailure(
-                    expiredRecord.getRecord(),
+                    retryRecord.getRecord(),
                     resultRecords,
                     failedRecords,
                     dlqObjects,
-                    new MLBatchJobException(HttpURLConnection.HTTP_CLIENT_TIMEOUT, errorMessage),
-                    HttpURLConnection.HTTP_CLIENT_TIMEOUT
+                    exceptionForRecord.apply(retryRecord),
+                    statusCode
             );
         }
 
         if (!failedRecords.isEmpty()) {
             pushToDlq(dlqObjects);
-            numberOfRecordsFailedCounter.increment(dlqObjects.size());
+            numberOfRecordsFailedCounter.increment(failedRecords.size());
         }
     }
 
@@ -316,5 +334,10 @@ public class BedrockBatchJobCreator extends AbstractBatchJobCreator {
                         : record.getData().get(inputKey, String.class))
                 .orElseThrow(() -> new IllegalArgumentException("Missing 'S3 Key' in record."));
         return "s3://" + bucket + "/" + key;
+    }
+
+    @Override
+    public boolean isReadyForShutdown() {
+        return throttledRecords.isEmpty();
     }
 }

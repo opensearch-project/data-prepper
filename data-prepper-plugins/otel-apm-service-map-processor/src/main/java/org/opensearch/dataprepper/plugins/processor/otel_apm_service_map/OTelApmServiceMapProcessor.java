@@ -53,6 +53,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import org.opensearch.dataprepper.model.host.HostContext;
+import org.opensearch.dataprepper.plugins.processor.state.WindowAcknowledgements;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -72,7 +73,10 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import static org.opensearch.dataprepper.plugins.processor.otel_apm_service_map.model.internal.SpanStateData.isPublishableDependencyName;
@@ -91,6 +95,8 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
     static final String WINDOW_EVALUATION_TRACES_METRIC = "windowEvaluationTraces";
     static final String WINDOW_EVALUATION_SPANS_METRIC = "windowEvaluationSpans";
 
+    private static final int LIVE_WINDOWS = 3;
+    private static final Duration SHUTDOWN_BARRIER_TIMEOUT = Duration.ofSeconds(10);
     private static final Logger LOG = LoggerFactory.getLogger(OTelApmServiceMapProcessor.class);
     private static final String EVENT_TYPE_OTEL_APM_SERVICE_MAP = "SERVICE_MAP";
     private static final Collection<Record<Event>> EMPTY_COLLECTION = Collections.emptySet();
@@ -112,6 +118,9 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
     // TODO: This should not be tracked in this class, move it up to the creator
     private static final AtomicInteger processorsCreated = new AtomicInteger(0);
     private static Instant previousTimestamp;
+    private static volatile boolean shutdownRequested;
+    private static volatile boolean shutdownEvaluationAbandoned;
+    private static volatile Duration shutdownBarrierTimeout;
     private static Duration windowDuration;
     private static CyclicBarrier allThreadsCyclicBarrier;
 
@@ -120,6 +129,7 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
     private static volatile MapDbProcessorState<Collection<SpanStateData>> nextWindow;
     /** Platform keys per service, rotated with the windows; null when platform detection is disabled. */
     private static volatile ServicePlatformRegistry platformRegistry;
+    private static volatile WindowAcknowledgements windowAcknowledgements;
     private static File dbPath;
     private static Clock clock;
 
@@ -268,6 +278,9 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
 
         if (isMasterInstance()) {
             previousTimestamp = OTelApmServiceMapProcessor.clock.instant();
+            shutdownRequested = false;
+            shutdownEvaluationAbandoned = false;
+            shutdownBarrierTimeout = SHUTDOWN_BARRIER_TIMEOUT;
             OTelApmServiceMapProcessor.windowDuration = windowDuration;
             OTelApmServiceMapProcessor.dbPath = createPath(databasePath);
 
@@ -276,6 +289,7 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
             nextWindow = new MapDbProcessorState<>(dbPath, getNewDbName() + "-next", processWorkers);
             platformRegistry = platformDetection.isEnabled()
                     ? new ServicePlatformRegistry(platformDetection::maxValuesFor) : null;
+            windowAcknowledgements = new WindowAcknowledgements(LIVE_WINDOWS);
 
             allThreadsCyclicBarrier = new CyclicBarrier(processWorkers);
         }
@@ -303,10 +317,21 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
      */
     @Override
     public Collection<Record<Event>> doExecute(Collection<Record<Event>> records) {
-        final Collection<Record<Event>> apmEvents = windowDurationHasPassed() ? evaluateApmEvents() : EMPTY_COLLECTION;
+        final Collection<Record<Event>> apmEvents;
+        try {
+            apmEvents = windowDurationHasPassed() ? evaluateApmEvents() : EMPTY_COLLECTION;
+        } catch (final RuntimeException e) {
+            records.forEach(record -> windowAcknowledgements.releaseAsFailed(record.getData()));
+            throw e;
+        }
         final Map<byte[], Collection<SpanStateData>> batchStateData = new TreeMap<>(SignedBytes.lexicographicalComparator());
 
-        records.forEach(i -> processSpan((Span) i.getData(), batchStateData));
+        final List<Event> acceptedSpans = new ArrayList<>();
+        records.forEach(i -> {
+            if (processSpan((Span) i.getData(), batchStateData)) {
+                acceptedSpans.add(i.getData());
+            }
+        });
 
         try {
             // Update next window with batch data organized by traceId
@@ -321,23 +346,26 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
                 existingSpans.addAll(spansForTrace);
                 nextWindow.put(traceId, existingSpans);
             }
+            acceptedSpans.forEach(windowAcknowledgements::attachToNewestWindow);
         } catch (RuntimeException e) {
             LOG.error("Caught exception trying to put batch state data", e);
+            acceptedSpans.forEach(windowAcknowledgements::releaseAsFailed);
         }
         return apmEvents;
     }
 
     public void prepareForShutdown() {
-        previousTimestamp = Instant.EPOCH;
+        shutdownRequested = true;
     }
 
     @Override
     public boolean isReadyForShutdown() {
-        return currentWindow.size() == 0;
+        return shutdownEvaluationAbandoned || everySpanEvaluated();
     }
 
     @Override
     public void shutdown() {
+        windowAcknowledgements.releaseAll(everySpanEvaluated());
         previousWindow.delete();
         currentWindow.delete();
         if (nextWindow != null) {
@@ -348,6 +376,10 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
         }
         processorsCreated.set(0);
         allThreadsCyclicBarrier.reset();
+    }
+
+    private static boolean everySpanEvaluated() {
+        return currentWindow.size() == 0 && (nextWindow == null || nextWindow.size() == 0);
     }
 
     /**
@@ -384,7 +416,7 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
         return path;
     }
 
-    private void processSpan(final Span span, final Map<byte[], Collection<SpanStateData>> batchStateData) {
+    private boolean processSpan(final Span span, final Map<byte[], Collection<SpanStateData>> batchStateData) {
         if (span.getServiceName() != null) {
             final String serviceName = span.getServiceName();
             final String spanId = span.getSpanId();
@@ -423,10 +455,12 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
                 Collection<SpanStateData> spansForTrace = batchStateData.computeIfAbsent(Hex.decodeHex(traceId),
                         k -> new HashSet<>());
                 spansForTrace.add(spanStateData);
+                return true;
             } catch (Exception e) {
                 LOG.error("Caught exception trying to put span state data into batch", e);
             }
         }
+        return false;
     }
 
     /**
@@ -491,24 +525,57 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
      */
     private Collection<Record<Event>> evaluateApmEvents() {
         LOG.debug("Evaluating APM service map events with three-window semantics");
+        final AtomicReference<Collection<Record<Event>>> apmEvents = new AtomicReference<>(Collections.emptySet());
         try {
-            allThreadsCyclicBarrier.await();
+            if (!awaitAllWorkersForEvaluation()) {
+                return EMPTY_COLLECTION;
+            }
 
-            Collection<Record<Event>> apmEvents = new HashSet<>();
             if (isMasterInstance()) {
-                apmEvents = windowEvaluationTimer.record(() -> {
-                    final Collection<Record<Event>> windowEvents = processCurrentWindowSpans();
+                windowEvaluationTimer.record(() -> {
+                    apmEvents.set(processCurrentWindowSpans());
+                    windowAcknowledgements.holdUntilReleased(apmEvents.get());
                     rotateWindows();
-                    return windowEvents;
                 });
             }
 
             allThreadsCyclicBarrier.await();
 
-            return apmEvents;
+            return apmEvents.get();
         } catch (InterruptedException | BrokenBarrierException e) {
+            windowAcknowledgements.releaseEmittedAsFailed(apmEvents.get());
             throw new RuntimeException(e);
+        } catch (final RuntimeException e) {
+            windowAcknowledgements.releaseEmittedAsFailed(apmEvents.get());
+            throw e;
         }
+    }
+
+    private boolean awaitAllWorkersForEvaluation() throws InterruptedException, BrokenBarrierException {
+        if (!shutdownRequested) {
+            try {
+                allThreadsCyclicBarrier.await();
+                return true;
+            } catch (final BrokenBarrierException e) {
+                if (!shutdownRequested) {
+                    throw e;
+                }
+                return abandonShutdownEvaluation();
+            }
+        }
+        try {
+            allThreadsCyclicBarrier.await(shutdownBarrierTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            return true;
+        } catch (final TimeoutException | BrokenBarrierException e) {
+            return abandonShutdownEvaluation();
+        }
+    }
+
+    private boolean abandonShutdownEvaluation() {
+        LOG.warn("Not every worker reached the APM service map evaluation during shutdown within {}; " +
+                "releasing the unevaluated spans as failed", shutdownBarrierTimeout);
+        shutdownEvaluationAbandoned = true;
+        return false;
     }
 
     /**
@@ -684,6 +751,7 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
         if (platformRegistry != null) {
             platformRegistry.rotate();
         }
+        windowAcknowledgements.rotate();
 
         previousTimestamp = clock.instant();
         LOG.debug("Done rotating APM service map windows - All metrics cleared for new window");
@@ -700,6 +768,12 @@ public class OTelApmServiceMapProcessor extends AbstractProcessor<Record<Event>,
      * @return Boolean indicating whether the window duration has lapsed
      */
     private boolean windowDurationHasPassed() {
+        if (shutdownEvaluationAbandoned) {
+            return false;
+        }
+        if (shutdownRequested && !everySpanEvaluated()) {
+            return true;
+        }
         final Duration elapsed = Duration.between(previousTimestamp, clock.instant());
         return elapsed.compareTo(windowDuration) >= 0;
     }

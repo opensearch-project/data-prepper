@@ -20,7 +20,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mock;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.configuration.PipelineDescription;
+import org.opensearch.dataprepper.model.event.DefaultEventHandle;
 import org.opensearch.dataprepper.model.event.Event;
+import org.opensearch.dataprepper.model.event.EventHandle;
 import org.opensearch.dataprepper.model.event.JacksonEvent;
 import org.opensearch.dataprepper.model.metric.JacksonSum;
 import org.opensearch.dataprepper.model.event.EventMetadata;
@@ -31,10 +33,13 @@ import org.opensearch.dataprepper.model.processor.Processor;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.trace.Span;
 import org.opensearch.dataprepper.plugins.processor.otel_apm_service_map.model.internal.DependencyNamingPolicy;
+import org.opensearch.dataprepper.plugins.processor.state.CountingAcknowledgementSet;
+import org.opensearch.dataprepper.plugins.processor.state.MapDbProcessorState;
 import org.opensearch.dataprepper.test.plugins.DataPrepperPluginTest;
 import org.opensearch.dataprepper.test.plugins.junit.BaseDataPrepperPluginStandardTestSuite;
 
 import java.io.File;
+import java.lang.reflect.Field;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -46,6 +51,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -53,14 +64,19 @@ import java.util.stream.Collectors;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.hamcrest.CoreMatchers.equalTo;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -2423,6 +2439,347 @@ class OTelApmServiceMapProcessorTest extends BaseDataPrepperPluginStandardTestSu
         return new DependencyNodesConfig(true, DependencyNodesConfig.DEFAULT_MAX_DEPENDENCIES_PER_SERVICE,
                 DependencyNodesConfig.DEFAULT_MAX_REMOTE_OPERATIONS_PER_SERVICE,
                 DependencyNamingPolicy.DEFAULT_HOSTNAME_DENYLIST_PATTERNS);
+    }
+
+    @Test
+    void doExecute_releases_spans_only_after_their_window_retires_and_emitted_events_are_released() {
+        final OTelApmServiceMapProcessor proc = newFlushingProcessor("acks-");
+        try {
+            final CountingAcknowledgementSet acknowledgementSet = new CountingAcknowledgementSet();
+            final List<Record<Event>> spans = clientAndServerSpansIn(acknowledgementSet);
+
+            final Collection<Record<Event>> emitted = flushAll(proc, spans);
+            spans.forEach(span -> span.getData().getEventHandle().release(true));
+
+            assertThat(emitted, not(empty()));
+            assertThat(acknowledgementSet.isDone(), equalTo(false));
+
+            emitted.forEach(record -> record.getData().getEventHandle().release(true));
+
+            assertThat(acknowledgementSet.isDone(), equalTo(false));
+
+            when(clock.instant()).thenReturn(testTime.plusSeconds(195));
+            proc.doExecute(Collections.emptyList());
+
+            assertThat(acknowledgementSet.isDone(), equalTo(true));
+            assertThat(acknowledgementSet.getResult(), equalTo(true));
+        } finally {
+            proc.shutdown();
+        }
+    }
+
+    @Test
+    void doExecute_retired_window_still_waits_for_unreleased_emitted_events() {
+        final OTelApmServiceMapProcessor proc = newFlushingProcessor("acks-negative-");
+        try {
+            final CountingAcknowledgementSet acknowledgementSet = new CountingAcknowledgementSet();
+            final List<Record<Event>> spans = clientAndServerSpansIn(acknowledgementSet);
+
+            final Collection<Record<Event>> emitted = flushAll(proc, spans);
+            spans.forEach(span -> span.getData().getEventHandle().release(true));
+            when(clock.instant()).thenReturn(testTime.plusSeconds(195));
+            proc.doExecute(Collections.emptyList());
+
+            assertThat(acknowledgementSet.isDone(), equalTo(false));
+
+            final List<Record<Event>> emittedRecords = new ArrayList<>(emitted);
+            emittedRecords.subList(1, emittedRecords.size()).forEach(record -> record.getData().getEventHandle().release(true));
+
+            assertThat(emittedRecords.size() > 1, equalTo(true));
+            assertThat(acknowledgementSet.isDone(), equalTo(false));
+
+            emittedRecords.get(0).getData().getEventHandle().release(false);
+
+            assertThat(acknowledgementSet.isDone(), equalTo(true));
+            assertThat(acknowledgementSet.getResult(), equalTo(false));
+        } finally {
+            proc.shutdown();
+        }
+    }
+
+    @Test
+    void shutdown_after_every_span_is_evaluated_releases_the_windows_positively() {
+        final OTelApmServiceMapProcessor proc = newFlushingProcessor("acks-shutdown-");
+        final CountingAcknowledgementSet acknowledgementSet = new CountingAcknowledgementSet();
+        try {
+            final List<Record<Event>> spans = clientAndServerSpansIn(acknowledgementSet);
+            final Collection<Record<Event>> emitted = flushAll(proc, spans);
+            spans.forEach(span -> span.getData().getEventHandle().release(true));
+            emitted.forEach(record -> record.getData().getEventHandle().release(true));
+
+            assertThat(acknowledgementSet.isDone(), equalTo(false));
+        } finally {
+            proc.shutdown();
+        }
+
+        assertThat(acknowledgementSet.isDone(), equalTo(true));
+        assertThat(acknowledgementSet.getResult(), equalTo(true));
+    }
+
+    @Test
+    void shutdown_that_fails_to_delete_a_window_still_releases_the_windows() throws ReflectiveOperationException {
+        final OTelApmServiceMapProcessor proc = newFlushingProcessor("acks-shutdown-delete-failure-");
+        final CountingAcknowledgementSet acknowledgementSet = new CountingAcknowledgementSet();
+        final List<Record<Event>> spans = clientAndServerSpansIn(acknowledgementSet);
+        proc.doExecute(spans);
+        spans.forEach(span -> span.getData().getEventHandle().release(true));
+        final Field previousWindowField = OTelApmServiceMapProcessor.class.getDeclaredField("previousWindow");
+        previousWindowField.setAccessible(true);
+        final Object storedWindow = previousWindowField.get(null);
+        final MapDbProcessorState<?> failingWindow = mock(MapDbProcessorState.class);
+        doThrow(IllegalStateException.class).when(failingWindow).delete();
+        try {
+            previousWindowField.set(null, failingWindow);
+            assertThrows(IllegalStateException.class, proc::shutdown);
+            assertThat(acknowledgementSet.isDone(), equalTo(true));
+            assertThat(acknowledgementSet.getResult(), equalTo(false));
+        } finally {
+            previousWindowField.set(null, storedWindow);
+            previousWindowField.setAccessible(false);
+            proc.shutdown();
+        }
+    }
+
+    @Test
+    void shutdown_with_unevaluated_spans_releases_the_windows_negatively() {
+        final OTelApmServiceMapProcessor proc = newFlushingProcessor("acks-shutdown-early-");
+        final CountingAcknowledgementSet acknowledgementSet = new CountingAcknowledgementSet();
+        try {
+            final List<Record<Event>> spans = clientAndServerSpansIn(acknowledgementSet);
+            proc.doExecute(spans);
+            spans.forEach(span -> span.getData().getEventHandle().release(true));
+
+            assertThat(acknowledgementSet.isDone(), equalTo(false));
+        } finally {
+            proc.shutdown();
+        }
+
+        assertThat(acknowledgementSet.isDone(), equalTo(true));
+        assertThat(acknowledgementSet.getResult(), equalTo(false));
+    }
+
+    @Test
+    void prepareForShutdown_when_another_worker_never_reaches_the_barrier_becomes_ready_and_releases_negatively()
+            throws ReflectiveOperationException {
+        final File dir = new File(tempDir, "acks-shutdown-worker-left-" + System.nanoTime());
+        dir.mkdirs();
+        final OTelApmServiceMapProcessor proc =
+                new OTelApmServiceMapProcessor(Duration.ofSeconds(60), dir, clock, 2, eventFactory, pluginMetrics);
+        new OTelApmServiceMapProcessor(Duration.ofSeconds(60), dir, clock, 2, eventFactory, pluginMetrics);
+        final Field barrierTimeoutField = OTelApmServiceMapProcessor.class.getDeclaredField("shutdownBarrierTimeout");
+        barrierTimeoutField.setAccessible(true);
+        barrierTimeoutField.set(null, Duration.ofMillis(100));
+        final CountingAcknowledgementSet acknowledgementSet = new CountingAcknowledgementSet();
+        try {
+            final List<Record<Event>> spans = clientAndServerSpansIn(acknowledgementSet);
+            proc.doExecute(spans);
+            spans.forEach(span -> span.getData().getEventHandle().release(true));
+
+            proc.prepareForShutdown();
+
+            assertThat(proc.isReadyForShutdown(), equalTo(false));
+            final Collection<Record<Event>> emitted =
+                    assertTimeoutPreemptively(Duration.ofSeconds(5), () -> proc.doExecute(Collections.emptyList()));
+
+            assertThat(emitted, empty());
+            assertThat(proc.isReadyForShutdown(), equalTo(true));
+            assertThat(acknowledgementSet.isDone(), equalTo(false));
+        } finally {
+            proc.shutdown();
+        }
+
+        assertThat(acknowledgementSet.isDone(), equalTo(true));
+        assertThat(acknowledgementSet.getResult(), equalTo(false));
+    }
+
+    @Test
+    void prepareForShutdown_while_a_worker_waits_without_timeout_abandons_the_evaluation_for_that_worker()
+            throws Exception {
+        final File dir = new File(tempDir, "acks-shutdown-untimed-waiter-" + System.nanoTime());
+        dir.mkdirs();
+        final OTelApmServiceMapProcessor waitingProcessor =
+                new OTelApmServiceMapProcessor(Duration.ofSeconds(60), dir, clock, 3, eventFactory, pluginMetrics);
+        final OTelApmServiceMapProcessor timedProcessor =
+                new OTelApmServiceMapProcessor(Duration.ofSeconds(60), dir, clock, 3, eventFactory, pluginMetrics);
+        new OTelApmServiceMapProcessor(Duration.ofSeconds(60), dir, clock, 3, eventFactory, pluginMetrics);
+        final Field barrierField = OTelApmServiceMapProcessor.class.getDeclaredField("allThreadsCyclicBarrier");
+        barrierField.setAccessible(true);
+        final CyclicBarrier barrier = (CyclicBarrier) barrierField.get(null);
+        final Field barrierTimeoutField = OTelApmServiceMapProcessor.class.getDeclaredField("shutdownBarrierTimeout");
+        barrierTimeoutField.setAccessible(true);
+        when(clock.instant()).thenReturn(testTime.plusSeconds(61));
+        final ExecutorService executorService = Executors.newSingleThreadExecutor();
+        try {
+            final Future<Collection<Record<Event>>> waitingWorker =
+                    executorService.submit(() -> waitingProcessor.doExecute(Collections.emptyList()));
+            await().atMost(Duration.ofSeconds(5)).until(() -> barrier.getNumberWaiting() == 1);
+            waitingProcessor.prepareForShutdown();
+            barrierTimeoutField.set(null, Duration.ofMillis(100));
+
+            final Collection<Record<Event>> timedOutEvents =
+                    assertTimeoutPreemptively(Duration.ofSeconds(5), () -> timedProcessor.doExecute(Collections.emptyList()));
+
+            assertThat(timedOutEvents, empty());
+            assertThat(waitingWorker.get(5, TimeUnit.SECONDS), empty());
+            assertThat(waitingProcessor.isReadyForShutdown(), equalTo(true));
+        } finally {
+            executorService.shutdownNow();
+            waitingProcessor.shutdown();
+        }
+    }
+
+    @Test
+    void prepareForShutdown_with_spans_in_the_first_window_evaluates_them_before_ready_and_releases_positively() {
+        final OTelApmServiceMapProcessor proc = newFlushingProcessor("acks-shutdown-drain-");
+        final CountingAcknowledgementSet acknowledgementSet = new CountingAcknowledgementSet();
+        final List<Record<Event>> emitted = new ArrayList<>();
+        try {
+            final List<Record<Event>> spans = clientAndServerSpansIn(acknowledgementSet);
+            proc.doExecute(spans);
+            spans.forEach(span -> span.getData().getEventHandle().release(true));
+
+            proc.prepareForShutdown();
+
+            assertThat(proc.isReadyForShutdown(), equalTo(false));
+
+            for (int iteration = 0; iteration < 5 && !proc.isReadyForShutdown(); iteration++) {
+                emitted.addAll(proc.doExecute(Collections.emptyList()));
+            }
+
+            assertThat(proc.isReadyForShutdown(), equalTo(true));
+            assertThat(emitted, not(empty()));
+            emitted.forEach(record -> record.getData().getEventHandle().release(true));
+        } finally {
+            proc.shutdown();
+        }
+
+        assertThat(acknowledgementSet.isDone(), equalTo(true));
+        assertThat(acknowledgementSet.getResult(), equalTo(true));
+    }
+
+    @Test
+    void doExecute_store_failure_releases_the_spans_negatively() throws ReflectiveOperationException {
+        final OTelApmServiceMapProcessor proc = newFlushingProcessor("acks-store-failure-");
+        final Field nextWindowField = OTelApmServiceMapProcessor.class.getDeclaredField("nextWindow");
+        nextWindowField.setAccessible(true);
+        final Object storedWindow = nextWindowField.get(null);
+        final MapDbProcessorState<?> failingWindow = mock(MapDbProcessorState.class);
+        doThrow(RuntimeException.class).when(failingWindow).put(any(), any());
+        final CountingAcknowledgementSet acknowledgementSet = new CountingAcknowledgementSet();
+        final List<Record<Event>> spans = clientAndServerSpansIn(acknowledgementSet);
+        try {
+            nextWindowField.set(null, failingWindow);
+            proc.doExecute(spans);
+        } finally {
+            nextWindowField.set(null, storedWindow);
+            nextWindowField.setAccessible(false);
+        }
+        spans.forEach(span -> span.getData().getEventHandle().release(true));
+        try {
+            assertThat(acknowledgementSet.isDone(), equalTo(true));
+            assertThat(acknowledgementSet.getResult(), equalTo(false));
+        } finally {
+            proc.shutdown();
+        }
+    }
+
+    @Test
+    void doExecute_evaluation_failure_releases_the_emitted_events_negatively() throws Exception {
+        final OTelApmServiceMapProcessor proc = newFlushingProcessor("acks-evaluation-failure-");
+        final Field barrierField = OTelApmServiceMapProcessor.class.getDeclaredField("allThreadsCyclicBarrier");
+        barrierField.setAccessible(true);
+        final Object storedBarrier = barrierField.get(null);
+        final CyclicBarrier failingBarrier = mock(CyclicBarrier.class);
+        when(failingBarrier.await()).thenReturn(0).thenThrow(new BrokenBarrierException());
+        final CountingAcknowledgementSet acknowledgementSet = new CountingAcknowledgementSet();
+        final List<Record<Event>> spans = clientAndServerSpansIn(acknowledgementSet);
+        try {
+            proc.doExecute(spans);
+            spans.forEach(span -> span.getData().getEventHandle().release(true));
+            proc.doExecute(Collections.emptyList());
+            barrierField.set(null, failingBarrier);
+            assertThrows(RuntimeException.class, () -> proc.doExecute(Collections.emptyList()));
+        } finally {
+            barrierField.set(null, storedBarrier);
+            barrierField.setAccessible(false);
+            proc.shutdown();
+        }
+
+        assertThat(acknowledgementSet.isDone(), equalTo(true));
+        assertThat(acknowledgementSet.getResult(), equalTo(false));
+    }
+
+    @Test
+    void doExecute_evaluation_failure_releases_the_input_spans_negatively() throws Exception {
+        final OTelApmServiceMapProcessor proc = newFlushingProcessor("acks-evaluation-failure-input-");
+        final Field barrierField = OTelApmServiceMapProcessor.class.getDeclaredField("allThreadsCyclicBarrier");
+        barrierField.setAccessible(true);
+        final Object storedBarrier = barrierField.get(null);
+        final CyclicBarrier failingBarrier = mock(CyclicBarrier.class);
+        when(failingBarrier.await()).thenThrow(new BrokenBarrierException());
+        final CountingAcknowledgementSet acknowledgementSet = new CountingAcknowledgementSet();
+        final List<Record<Event>> spans = clientAndServerSpansIn(acknowledgementSet);
+        try {
+            proc.doExecute(clientAndServerSpansIn(new CountingAcknowledgementSet()));
+            proc.doExecute(Collections.emptyList());
+            barrierField.set(null, failingBarrier);
+            assertThrows(RuntimeException.class, () -> proc.doExecute(spans));
+        } finally {
+            barrierField.set(null, storedBarrier);
+            barrierField.setAccessible(false);
+            proc.shutdown();
+        }
+        spans.forEach(span -> span.getData().getEventHandle().release(true));
+
+        assertThat(acknowledgementSet.isDone(), equalTo(true));
+        assertThat(acknowledgementSet.getResult(), equalTo(false));
+    }
+
+    @Test
+    void shutdown_of_every_worker_releases_the_windows_once() {
+        final List<OTelApmServiceMapProcessor> workers = Arrays.asList(
+                createObjectUnderTest(Duration.ofSeconds(60), 2), createObjectUnderTest(Duration.ofSeconds(60), 2));
+        final CountingAcknowledgementSet acknowledgementSet = new CountingAcknowledgementSet();
+        final List<Record<Event>> spans = clientAndServerSpansIn(acknowledgementSet);
+        workers.get(0).doExecute(spans);
+        spans.forEach(span -> span.getData().getEventHandle().release(true));
+
+        workers.forEach(OTelApmServiceMapProcessor::shutdown);
+
+        assertThat(acknowledgementSet.isDone(), equalTo(true));
+        assertThat(acknowledgementSet.getResult(), equalTo(false));
+    }
+
+    @Test
+    void doExecute_span_without_service_name_is_not_held() {
+        final OTelApmServiceMapProcessor proc = newFlushingProcessor("acks-no-service-");
+        try {
+            final CountingAcknowledgementSet acknowledgementSet = new CountingAcknowledgementSet();
+            final Span span = withEventHandleIn(acknowledgementSet, createMockSpanWithIds(null, "call",
+                    "SPAN_KIND_CLIENT", "1111111111111111", "", "aaaaaaaaaaaaaaaa"));
+
+            proc.doExecute(Collections.singletonList(new Record<>(span)));
+            span.getEventHandle().release(true);
+
+            assertThat(acknowledgementSet.isDone(), equalTo(true));
+        } finally {
+            proc.shutdown();
+        }
+    }
+
+    private List<Record<Event>> clientAndServerSpansIn(final CountingAcknowledgementSet acknowledgementSet) {
+        final Span client = withEventHandleIn(acknowledgementSet, createMockSpanWithIds("frontend", "call",
+                "SPAN_KIND_CLIENT", "1111111111111111", "", "aaaaaaaaaaaaaaaa"));
+        final Span server = withEventHandleIn(acknowledgementSet, createMockSpanWithIds("cart", "get_items",
+                "SPAN_KIND_SERVER", "2222222222222222", "1111111111111111", "aaaaaaaaaaaaaaaa"));
+        return Arrays.asList(new Record<>(client), new Record<>(server));
+    }
+
+    private static Span withEventHandleIn(final CountingAcknowledgementSet acknowledgementSet, final Span span) {
+        final EventHandle eventHandle = new DefaultEventHandle(Instant.now());
+        acknowledgementSet.add(eventHandle);
+        lenient().when(span.getEventHandle()).thenReturn(eventHandle);
+        return span;
     }
 
     // Builds a processor whose emitted events are real JacksonEvents (so NodeOperationDetail fields

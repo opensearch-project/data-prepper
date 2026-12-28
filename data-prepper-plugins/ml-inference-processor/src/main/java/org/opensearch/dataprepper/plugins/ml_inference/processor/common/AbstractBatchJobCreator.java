@@ -30,6 +30,8 @@ public abstract class AbstractBatchJobCreator implements MLBatchJobCreator {
     public static final String NUMBER_OF_FAILED_BATCH_JOBS_CREATION = "batchJobsCreationFailed";
     public static final String NUMBER_OF_RECORDS_FAILED_IN_BATCH_JOB = "recordsFailedInBatchJobCreation";
     public static final String NUMBER_OF_RECORDS_SUCCEEDED_IN_BATCH_JOB = "recordsSucceededInBatchJobCreation";
+    protected static final String THROTTLED_AT_SHUTDOWN_MESSAGE = "Throttled while shutting down";
+    protected static final String THROTTLED_AT_SHUTDOWN_LOG_FORMAT = THROTTLED_AT_SHUTDOWN_MESSAGE + ". Failing {} records instead of retrying";
     protected static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     protected static final int TOO_MANY_REQUESTS = 429;
     protected final MLProcessorConfig mlProcessorConfig;
@@ -42,6 +44,7 @@ public abstract class AbstractBatchJobCreator implements MLBatchJobCreator {
     protected final MlCommonRequester mlCommonRequester;
     protected DlqPushHandler dlqPushHandler = null;
     protected final long maxRetryTimeWindow;
+    private volatile boolean shuttingDown = false;
     private static final Aws4Signer signer;
     static {
         signer = Aws4Signer.create();
@@ -71,6 +74,15 @@ public abstract class AbstractBatchJobCreator implements MLBatchJobCreator {
 
     public void incrementFailureCounter() {
         numberOfBatchJobsFailedCounter.increment();
+    }
+
+    protected boolean isShuttingDown() {
+        return shuttingDown;
+    }
+
+    @Override
+    public void prepareForShutdown() {
+        shuttingDown = true;
     }
 
     // Abstract methods for batch job creation, specific to the implementations

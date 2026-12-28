@@ -644,7 +644,7 @@ public class LambdaProcessorTest {
     @ValueSource(strings = {"lambda-processor-success-config.yaml"})
     public void testDoExecute_UnableParseResponse(String configFileName) throws Exception {
         // Arrange
-        int recordCount = (int) (Math.random() * 100);
+        int recordCount = 1 + (int) (Math.random() * 99);
         List<Record<Event>> records = getSampleEventRecords(recordCount);
         InvokeResponse invokeResponse = mock(InvokeResponse.class);
         // Setting up an invalid json that will fail at the parsing step

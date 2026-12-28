@@ -19,17 +19,19 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class MLBatchJobCreatorFactory {
     private static final Logger LOG = LoggerFactory.getLogger(MLProcessor.class);
-
-    // A thread-safe map to store singleton instances of each service
-    private static final Map<ServiceName, MLBatchJobCreator> jobCreators = new ConcurrentHashMap<>();
+    private static final Map<MLProcessorConfig, MLBatchJobCreator> JOB_CREATORS = new ConcurrentHashMap<>();
 
     public static MLBatchJobCreator getJobCreator(final ServiceName serviceName, final MLProcessorConfig mlProcessorConfig,
                                                   final AwsCredentialsSupplier awsCredentialsSupplier, final PluginMetrics pluginMetrics, final DlqPushHandler dlqPushHandler) {
-        // If the instance for the given service name is already created, return it
         if (serviceName == null) {
             throw new IllegalArgumentException("ServiceName cannot be null");
         }
-        return jobCreators.computeIfAbsent(serviceName, key -> createJobCreator(key, mlProcessorConfig, awsCredentialsSupplier, pluginMetrics, dlqPushHandler));
+        return JOB_CREATORS.computeIfAbsent(mlProcessorConfig,
+                config -> createJobCreator(serviceName, config, awsCredentialsSupplier, pluginMetrics, dlqPushHandler));
+    }
+
+    public static void removeJobCreator(final MLProcessorConfig mlProcessorConfig) {
+        JOB_CREATORS.remove(mlProcessorConfig);
     }
 
     private static MLBatchJobCreator createJobCreator(final ServiceName serviceName, final MLProcessorConfig mlProcessorConfig,
