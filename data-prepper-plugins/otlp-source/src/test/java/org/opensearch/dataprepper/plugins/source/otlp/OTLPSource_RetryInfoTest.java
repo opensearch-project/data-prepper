@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,7 +24,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.opensearch.dataprepper.armeria.authentication.GrpcAuthenticationProvider;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.buffer.Buffer;
-import org.opensearch.dataprepper.model.buffer.SizeOverflowException;
 import org.opensearch.dataprepper.model.configuration.PipelineDescription;
 import org.opensearch.dataprepper.model.configuration.PluginSetting;
 import org.opensearch.dataprepper.model.plugin.PluginFactory;
@@ -81,7 +81,7 @@ public class OTLPSource_RetryInfoTest {
     @BeforeEach
     void beforeEach() throws Exception {
         lenient().when(authenticationProvider.getHttpAuthenticationService()).thenCallRealMethod();
-        Mockito.lenient().doThrow(SizeOverflowException.class).when(buffer).writeAll(any(), anyInt());
+        Mockito.lenient().doThrow(TimeoutException.class).when(buffer).writeAll(any(), anyInt());
 
         when(otlpSourceConfig.getPort()).thenReturn(21893);
         when(otlpSourceConfig.isSsl()).thenReturn(false);

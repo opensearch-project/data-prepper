@@ -37,8 +37,11 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Captor;
 import org.mockito.Mock;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.opensearch.dataprepper.armeria.acknowledgements.PendingRequestAcknowledgement;
+import org.opensearch.dataprepper.armeria.acknowledgements.RequestAcknowledgementHandler;
 import org.opensearch.dataprepper.exceptions.BadRequestException;
 import org.opensearch.dataprepper.exceptions.BufferWriteException;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
@@ -60,6 +63,7 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
@@ -76,6 +80,8 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -434,6 +440,68 @@ public class OTelLogsGrpcServiceTest {
         verify(payloadSizeSummary, times(1)).record(payloadLengthCaptor.capture());
         assertThat(payloadLengthCaptor.getValue().intValue(), equalTo(LOGS_REQUEST.getSerializedSize()));
         verify(requestProcessDuration, times(1)).record(ArgumentMatchers.<Runnable>any());
+    }
+
+    @Test
+    public void export_with_acknowledgements_responds_only_through_acknowledgement_handler() throws Exception {
+        final RequestAcknowledgementHandler requestAcknowledgementHandler = mock(RequestAcknowledgementHandler.class);
+        final PendingRequestAcknowledgement pendingAcknowledgement = mock(PendingRequestAcknowledgement.class);
+        final CompletableFuture<Void> acknowledged = new CompletableFuture<>();
+        when(requestAcknowledgementHandler.create(eq(serviceRequestContext), any())).thenReturn(pendingAcknowledgement);
+        when(pendingAcknowledgement.complete()).thenReturn(acknowledged);
+        objectUnderTest = new OTelLogsGrpcService(bufferWriteTimeoutInMillis, new OTelProtoOpensearchCodec.OTelProtoDecoder(), buffer,
+                () -> false, mockPluginMetrics, null, requestAcknowledgementHandler);
+
+        try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
+            mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
+            objectUnderTest.export(LOGS_REQUEST, responseObserver);
+        }
+
+        final InOrder inOrder = inOrder(requestAcknowledgementHandler, buffer, pendingAcknowledgement);
+        inOrder.verify(requestAcknowledgementHandler).create(eq(serviceRequestContext), recordsCaptor.capture());
+        inOrder.verify(buffer).writeAll(any(Collection.class), anyInt());
+        inOrder.verify(pendingAcknowledgement).complete();
+        inOrder.verify(requestAcknowledgementHandler).respondWhenAcknowledged(eq(acknowledged), eq(serviceRequestContext),
+                eq(responseObserver), any(ExportLogsServiceResponse.class), any(Runnable.class));
+        assertThat(recordsCaptor.getValue().size(), equalTo(1));
+        verifyNoInteractions(responseObserver);
+        verifyNoInteractions(successRequestsCounter);
+    }
+
+    @Test
+    public void export_with_acknowledgements_and_buffer_failure_abandons_acknowledgement() throws Exception {
+        final RequestAcknowledgementHandler requestAcknowledgementHandler = mock(RequestAcknowledgementHandler.class);
+        final PendingRequestAcknowledgement pendingAcknowledgement = mock(PendingRequestAcknowledgement.class);
+        when(requestAcknowledgementHandler.create(eq(serviceRequestContext), any())).thenReturn(pendingAcknowledgement);
+        doThrow(new TimeoutException()).when(buffer).writeAll(any(Collection.class), anyInt());
+        objectUnderTest = new OTelLogsGrpcService(bufferWriteTimeoutInMillis, new OTelProtoOpensearchCodec.OTelProtoDecoder(), buffer,
+                () -> false, mockPluginMetrics, null, requestAcknowledgementHandler);
+
+        try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
+            mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
+            assertThrows(BufferWriteException.class, () -> objectUnderTest.export(LOGS_REQUEST, responseObserver));
+        }
+
+        verify(pendingAcknowledgement, never()).complete();
+        verify(pendingAcknowledgement).abandon();
+        verify(requestAcknowledgementHandler, never()).respondWhenAcknowledged(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    public void export_with_acknowledgements_and_byte_buffer_responds_without_acknowledgement() throws Exception {
+        final RequestAcknowledgementHandler requestAcknowledgementHandler = mock(RequestAcknowledgementHandler.class);
+        when(buffer.isByteBuffer()).thenReturn(true);
+        objectUnderTest = new OTelLogsGrpcService(bufferWriteTimeoutInMillis, new OTelProtoOpensearchCodec.OTelProtoDecoder(), buffer,
+                () -> false, mockPluginMetrics, null, requestAcknowledgementHandler);
+
+        try (MockedStatic<ServiceRequestContext> mockedStatic = mockStatic(ServiceRequestContext.class)) {
+            mockedStatic.when(ServiceRequestContext::current).thenReturn(serviceRequestContext);
+            objectUnderTest.export(LOGS_REQUEST, responseObserver);
+        }
+
+        verifyNoInteractions(requestAcknowledgementHandler);
+        verify(responseObserver).onCompleted();
+        verify(successRequestsCounter).increment();
     }
 
     @ParameterizedTest

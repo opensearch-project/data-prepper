@@ -51,6 +51,11 @@ class OtelTraceSourceConfigTests {
     }
 
     @Test
+    void getMaxPendingAcknowledgments_without_configuration_returns_the_default() {
+        assertThat(new OTelTraceSourceConfig().getMaxPendingAcknowledgments(), equalTo(OTelTraceSourceConfig.DEFAULT_MAX_PENDING_ACKNOWLEDGMENTS));
+    }
+
+    @Test
     void testDefault() {
 
         // Prepare

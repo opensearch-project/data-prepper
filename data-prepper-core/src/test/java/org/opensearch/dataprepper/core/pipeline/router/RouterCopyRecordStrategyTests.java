@@ -27,6 +27,7 @@ import org.opensearch.dataprepper.model.event.EventMetadata;
 import org.opensearch.dataprepper.model.event.JacksonEvent;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.trace.JacksonStandardSpan;
+import org.opensearch.dataprepper.model.trace.Span;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -44,6 +45,7 @@ import static org.hamcrest.CoreMatchers.not;
 import static org.hamcrest.CoreMatchers.sameInstance;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
 import static org.junit.Assert.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -51,6 +53,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -208,6 +211,33 @@ public class RouterCopyRecordStrategyTests {
 
         assertTrue(copiedRecord.getData() instanceof JacksonStandardSpan);
         assertThat(((JacksonStandardSpan) copiedRecord.getData()).toJsonString(), equalTo(span.toJsonString()));
+    }
+
+    @Test
+    void getRecord_copy_of_a_span_with_acknowledgements_is_added_to_the_acknowledgement_set() {
+        Collection<DataFlowComponent<PipelineConnector>> dataFlowComponents = new ArrayList<>();
+        when(pipelineDataFlowComponent.getComponent()).thenReturn(new PipelineConnector());
+        dataFlowComponents.add(pipelineDataFlowComponent);
+        dataFlowComponents.add(pipelineDataFlowComponent);
+        final JacksonStandardSpan span = (JacksonStandardSpan) JacksonStandardSpan.builder()
+                .withTraceId("trace-id")
+                .withSpanId("span-id")
+                .withName("span-name")
+                .withKind("SPAN_KIND_INTERNAL")
+                .withStartTime("2026-10-20T00:00:00Z")
+                .withEndTime("2026-10-20T00:00:01Z")
+                .build();
+        ((DefaultEventHandle) span.getEventHandle()).addAcknowledgementSet(acknowledgementSet1);
+        final Record<JacksonStandardSpan> record = new Record<>(span);
+        final RouterCopyRecordStrategy getRecordStrategy = createObjectUnderTest(dataFlowComponents);
+
+        assertThat(getRecordStrategy.getRecord(record), sameInstance(record));
+        final Record copiedRecord = getRecordStrategy.getRecord(record);
+
+        final EventHandle copiedHandle = ((Span) copiedRecord.getData()).getEventHandle();
+        assertThat(copiedHandle, not(sameInstance(span.getEventHandle())));
+        verify(acknowledgementSet1).add(copiedHandle);
+        assertThat(getRecordStrategy.getReferencedRecords(), hasItem(copiedRecord));
     }
 
     @Test
