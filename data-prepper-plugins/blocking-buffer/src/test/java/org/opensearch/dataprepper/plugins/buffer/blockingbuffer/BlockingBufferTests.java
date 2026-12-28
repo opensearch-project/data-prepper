@@ -83,11 +83,9 @@ public class BlockingBufferTests {
     @Test
     public void testCreationUsingNullBlockingBufferConfig() {
         PipelineDescription pipelineDescription = mock(PipelineDescription.class);
-        try {
-            new BlockingBuffer<Record<String>>(null, pipelineDescription);
-        } catch (NullPointerException ex) {
-            assertThat(ex.getMessage(), is(equalTo("BlockingBufferConfig cannot be null")));
-        }
+        final NullPointerException ex = assertThrows(NullPointerException.class,
+                () -> new BlockingBuffer<Record<String>>(null, pipelineDescription));
+        assertThat(ex.getMessage(), is(equalTo("BlockingBufferConfig cannot be null")));
     }
 
     @Test
