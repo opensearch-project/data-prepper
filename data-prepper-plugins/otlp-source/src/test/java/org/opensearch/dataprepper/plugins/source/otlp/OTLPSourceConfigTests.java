@@ -54,6 +54,11 @@ class OTLPSourceConfigTests {
   }
 
   @Test
+  void getMaxPendingAcknowledgments_without_configuration_returns_the_default() {
+    assertThat(new OTLPSourceConfig().getMaxPendingAcknowledgments(), equalTo(OTLPSourceConfig.DEFAULT_MAX_PENDING_ACKNOWLEDGMENTS));
+  }
+
+  @Test
   void testDefault() {
     final OTLPSourceConfig config = new OTLPSourceConfig();
 

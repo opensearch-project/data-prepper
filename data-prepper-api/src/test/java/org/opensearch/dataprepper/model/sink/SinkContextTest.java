@@ -115,6 +115,42 @@ public class SinkContextTest {
     }
 
     @Test
+    public void forwardRecords_acquires_one_reference_per_extra_forward_target() {
+        sinkContext = new SinkContext(RandomStringUtils.randomAlphabetic(6), Collections.emptyList(), Collections.emptyList(),
+                Collections.emptyList(), List.of("first", "second", "third"));
+        sinkContext.setForwardToPipelines(Map.of("first", mock(HeadlessPipeline.class), "second", mock(HeadlessPipeline.class),
+                "third", mock(HeadlessPipeline.class)));
+        final Record<Event> record = mock(Record.class);
+        final Event event = mock(Event.class);
+        final DefaultEventHandle eventHandle = mock(DefaultEventHandle.class);
+        when(event.getEventHandle()).thenReturn(eventHandle);
+        when(record.getData()).thenReturn(event);
+        final SinkForwardRecordsContext sinkForwardRecordsContext = new SinkForwardRecordsContext(sinkContext);
+        sinkForwardRecordsContext.addRecords(Collections.singletonList(record));
+
+        assertThat(sinkContext.forwardRecords(sinkForwardRecordsContext, null, null), equalTo(true));
+
+        verify(eventHandle, times(2)).acquireReference();
+    }
+
+    @Test
+    public void forwardRecords_to_one_target_acquires_no_reference() {
+        sinkContext = new SinkContext(RandomStringUtils.randomAlphabetic(6), Collections.emptyList(), Collections.emptyList(),
+                Collections.emptyList(), List.of("only"));
+        sinkContext.setForwardToPipelines(Map.of("only", mock(HeadlessPipeline.class)));
+        final Record<Event> record = mock(Record.class);
+        final Event event = mock(Event.class);
+        final DefaultEventHandle eventHandle = mock(DefaultEventHandle.class);
+        when(record.getData()).thenReturn(event);
+        final SinkForwardRecordsContext sinkForwardRecordsContext = new SinkForwardRecordsContext(sinkContext);
+        sinkForwardRecordsContext.addRecords(Collections.singletonList(record));
+
+        assertThat(sinkContext.forwardRecords(sinkForwardRecordsContext, null, null), equalTo(true));
+
+        verify(eventHandle, times(0)).acquireReference();
+    }
+
+    @Test
     public void testForwardToPipelinesWithPipelineMapAndFailureCases() {
         final String testTagsTargetKey = RandomStringUtils.randomAlphabetic(6);
         final List<String> testRoutes = Collections.emptyList();

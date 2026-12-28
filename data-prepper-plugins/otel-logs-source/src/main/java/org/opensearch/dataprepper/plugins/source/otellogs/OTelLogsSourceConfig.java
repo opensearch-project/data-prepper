@@ -7,7 +7,9 @@ package org.opensearch.dataprepper.plugins.source.otellogs;
 
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonPropertyDescription;
 import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -47,6 +49,9 @@ public class OTelLogsSourceConfig {
     static final String ENABLE_UNFRAMED_REQUESTS = "unframed_requests";
     static final String COMPRESSION = "compression";
     static final String RETRY_INFO = "retry_info";
+    static final String ACKNOWLEDGMENTS = "acknowledgments";
+    static final String MAX_PENDING_ACKNOWLEDGMENTS = "max_pending_acknowledgments";
+    static final int DEFAULT_MAX_PENDING_ACKNOWLEDGMENTS = 1024;
     static final int DEFAULT_REQUEST_TIMEOUT_MS = 10000;
     static final int DEFAULT_PORT = 21892;
     static final int DEFAULT_THREAD_COUNT = 200;
@@ -129,6 +134,16 @@ public class OTelLogsSourceConfig {
 
     @JsonProperty(RETRY_INFO)
     private RetryInfoConfig retryInfo;
+
+    @JsonProperty(ACKNOWLEDGMENTS)
+    @JsonPropertyDescription("When true, the source responds to a request only after the sinks acknowledge every event in it. Default is false.")
+    private boolean acknowledgments = false;
+
+    @JsonProperty(MAX_PENDING_ACKNOWLEDGMENTS)
+    @JsonPropertyDescription("The maximum number of requests that can wait for acknowledgments. Further requests are rejected " +
+            "as retryable until a waiting request completes. Used only when acknowledgments is true. Default is 1024.")
+    @Min(1)
+    private int maxPendingAcknowledgments = DEFAULT_MAX_PENDING_ACKNOWLEDGMENTS;
 
     @JsonProperty("max_connection_age")
     @DurationMin(seconds = 1)
@@ -260,6 +275,14 @@ public class OTelLogsSourceConfig {
 
     public RetryInfoConfig getRetryInfo() {
         return retryInfo;
+    }
+
+    public boolean isAcknowledgmentsEnabled() {
+        return acknowledgments;
+    }
+
+    public int getMaxPendingAcknowledgments() {
+        return maxPendingAcknowledgments;
     }
 
     public void setRetryInfo(RetryInfoConfig retryInfo) {

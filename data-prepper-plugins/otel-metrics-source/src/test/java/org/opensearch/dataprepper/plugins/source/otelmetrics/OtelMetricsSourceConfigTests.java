@@ -51,6 +51,11 @@ class OtelMetricsSourceConfigTests {
     }
 
     @Test
+    void getMaxPendingAcknowledgments_without_configuration_returns_the_default() {
+        assertThat(new OTelMetricsSourceConfig().getMaxPendingAcknowledgments(), equalTo(OTelMetricsSourceConfig.DEFAULT_MAX_PENDING_ACKNOWLEDGMENTS));
+    }
+
+    @Test
     void testDefault() {
 
         // Prepare

@@ -12,11 +12,15 @@ package org.opensearch.dataprepper.model.sink;
 import org.opensearch.dataprepper.model.record.Record;
 import org.opensearch.dataprepper.model.pipeline.HeadlessPipeline;
 import org.junit.jupiter.api.Test;
+
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.equalTo;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doCallRealMethod;
 
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Optional;
 
 public class SinkTest {
     private static class SinkTestClass implements Sink<Record<?>> {
@@ -50,6 +54,18 @@ public class SinkTest {
     public void testSinkUpdateLatencyMetrics() {
         sink = new SinkTestClass();
         sink.updateLatencyMetrics(Collections.emptyList());
+    }
+
+    @Test
+    void handlesFailedEvents_by_default_returns_false() {
+        sink = new SinkTestClass();
+        assertThat(sink.handlesFailedEvents(), equalTo(false));
+    }
+
+    @Test
+    void getMaximumFlushDelay_by_default_returns_empty() {
+        sink = new SinkTestClass();
+        assertThat(sink.getMaximumFlushDelay(), equalTo(Optional.empty()));
     }
 
     @Test
