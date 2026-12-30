@@ -23,8 +23,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -67,6 +69,12 @@ public class DataFileScheduler implements Runnable {
     private final Counter exportFileSuccessCounter;
     private final AtomicInteger activeExportS3ObjectConsumersGauge;
 
+    /**
+     * Stream gates deferred because other data files were still outstanding, keyed by stream ARN,
+     * with the key of the data file partition whose completion deferred the gate.
+     * The run loop re-checks them, since the other data files may finish without opening the gate.
+     */
+    private final Map<String, String> deferredStreamGates = new ConcurrentHashMap<>();
 
     public DataFileScheduler(final EnhancedSourceCoordinator coordinator,
                              final DataFileLoaderFactory loaderFactory,
@@ -133,6 +141,7 @@ public class DataFileScheduler implements Runnable {
 
         while (!Thread.currentThread().isInterrupted()) {
             try {
+                openDeferredStreamGates();
                 if (numOfWorkers.get() < MAX_JOB_COUNT) {
                     final Optional<EnhancedSourcePartition> sourcePartition = coordinator.acquireAvailablePartition(DataFilePartition.PARTITION_TYPE);
 
@@ -194,7 +203,8 @@ public class DataFileScheduler implements Runnable {
             if (ex == null) {
                 exportFileSuccessCounter.increment();
                 // Update global state
-                updateState(dataFilePartition.getExportArn(), dataFilePartition.getProgressState().get().getLoaded());
+                updateState(dataFilePartition.getExportArn(), dataFilePartition.getProgressState().get().getLoaded(),
+                        dataFilePartition.getPartitionKey());
                 // After global state is updated, mark the partition as completed.
                 coordinator.completePartition(dataFilePartition);
 
@@ -218,8 +228,9 @@ public class DataFileScheduler implements Runnable {
      *
      * @param exportArn Export Arn.
      * @param loaded    Number records Loaded.
+     * @param completingPartitionKey Partition key of the data file being completed.
      */
-    private void updateState(String exportArn, int loaded) {
+    private void updateState(String exportArn, int loaded, final String completingPartitionKey) {
 
         String streamArn = getStreamArn(exportArn);
 
@@ -244,14 +255,14 @@ public class DataFileScheduler implements Runnable {
                 coordinator.saveProgressStateForPartition(globalState, null);
                 // if all load are completed.
                 if (streamArn != null && loadStatus.getLoadedFiles() >= loadStatus.getTotalFiles()) {
-                    if (hasOutstandingDataFilePartitions()) {
+                    if (hasOutstandingDataFilePartitions(completingPartitionKey)) {
                         LOG.warn("Counter indicates all exports are done (loaded {} >= total {}), " +
                                 "but there are still outstanding data file partitions. " +
                                 "Deferring stream gate until all partitions are completed.",
                                 loadStatus.getLoadedFiles(), loadStatus.getTotalFiles());
+                        deferredStreamGates.put(streamArn, completingPartitionKey);
                     } else {
-                        LOG.info("All Exports are done, streaming can continue");
-                        coordinator.createPartition(new GlobalState(streamArn, Optional.empty()));
+                        openStreamGate(streamArn);
                     }
                 }
                 break;
@@ -261,18 +272,36 @@ public class DataFileScheduler implements Runnable {
         }
     }
 
+    private void openDeferredStreamGates() {
+        deferredStreamGates.forEach((streamArn, completingPartitionKey) -> {
+            if (!hasOutstandingDataFilePartitions(completingPartitionKey)) {
+                openStreamGate(streamArn);
+            }
+        });
+    }
+
+    private void openStreamGate(final String streamArn) {
+        LOG.info("All Exports are done, streaming can continue");
+        coordinator.createPartition(new GlobalState(streamArn, Optional.empty()));
+        deferredStreamGates.remove(streamArn);
+    }
+
     /**
      * Checks whether any data file partitions are still outstanding (ASSIGNED or UNASSIGNED).
      * This is a safety check to prevent the export-complete gate from opening prematurely
      * when the loaded files counter has been over-incremented due to retried file completions.
      *
+     * @param completingPartitionKey Partition key of the data file being completed, which is still ASSIGNED
+     *                               until its completion is saved, so it does not count as outstanding.
      * @return true if there are data file partitions that have not yet been completed.
      */
-    private boolean hasOutstandingDataFilePartitions() {
-        final List<EnhancedSourcePartition> assignedPartitions = coordinator.queryPartitionsByStatus(
-                DataFilePartition.PARTITION_TYPE, SourcePartitionStatus.ASSIGNED);
-        if (!assignedPartitions.isEmpty()) {
-            LOG.info("Found {} outstanding ASSIGNED data file partitions", assignedPartitions.size());
+    private boolean hasOutstandingDataFilePartitions(final String completingPartitionKey) {
+        final long assignedPartitions = coordinator.queryPartitionsByStatus(
+                DataFilePartition.PARTITION_TYPE, SourcePartitionStatus.ASSIGNED).stream()
+                .filter(partition -> !completingPartitionKey.equals(partition.getPartitionKey()))
+                .count();
+        if (assignedPartitions > 0) {
+            LOG.info("Found {} outstanding ASSIGNED data file partitions", assignedPartitions);
             return true;
         }
         final List<EnhancedSourcePartition> unassignedPartitions = coordinator.queryPartitionsByStatus(
