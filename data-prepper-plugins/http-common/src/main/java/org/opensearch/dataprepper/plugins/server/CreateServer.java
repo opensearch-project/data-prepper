@@ -66,6 +66,9 @@ public class CreateServer {
 
     private static final CircuitBreaker INACTIVE_CIRCUIT_BREAKER = () -> false;
 
+    private static final Duration GRACEFUL_SHUTDOWN_QUIET_PERIOD = Duration.ofSeconds(1);
+    private static final Duration GRACEFUL_SHUTDOWN_TIMEOUT = Duration.ofSeconds(10);
+
     public CreateServer(final ServerConfiguration serverConfiguration, final Logger LOG, final PluginMetrics pluginMetrics, final String sourceName, final String pipelineName) {
         this.serverConfiguration = serverConfiguration;
         this.LOG = LOG;
@@ -346,6 +349,9 @@ public class CreateServer {
         if (serverConfiguration.getMaxRequestLength() != null) {
             sb.maxRequestLength(serverConfiguration.getMaxRequestLength().getBytes());
         }
+        // Let in-flight requests finish on stop. Otherwise a request already written to the buffer loses its
+        // response, and the client's retry writes the data a second time.
+        sb.gracefulShutdownTimeout(GRACEFUL_SHUTDOWN_QUIET_PERIOD, GRACEFUL_SHUTDOWN_TIMEOUT);
 
         final int threads = serverConfiguration.getThreadCount();
         final ScheduledThreadPoolExecutor blockingTaskExecutor = new ScheduledThreadPoolExecutor(threads);
