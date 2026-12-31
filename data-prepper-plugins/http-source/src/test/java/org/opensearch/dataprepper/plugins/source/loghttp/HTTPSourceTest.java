@@ -43,6 +43,7 @@ import org.opensearch.dataprepper.metrics.MetricNames;
 import org.opensearch.dataprepper.metrics.MetricsTestUtil;
 import org.opensearch.dataprepper.metrics.PluginMetrics;
 import org.opensearch.dataprepper.model.CheckpointState;
+import org.opensearch.dataprepper.model.buffer.Buffer;
 import org.opensearch.dataprepper.model.codec.InputCodec;
 import org.opensearch.dataprepper.model.configuration.PipelineDescription;
 import org.opensearch.dataprepper.model.configuration.PluginModel;
@@ -79,6 +80,7 @@ import java.util.StringJoiner;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -101,6 +103,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
@@ -807,6 +810,38 @@ class HTTPSourceTest {
         HTTPSourceUnderTest.start(testBuffer);
         // double start server
         assertThrows(IllegalStateException.class, () -> HTTPSourceUnderTest.start(testBuffer));
+    }
+
+    @Test
+    void stop_lets_a_request_that_is_writing_to_the_buffer_finish() throws Exception {
+        final CountDownLatch writeStarted = new CountDownLatch(1);
+        final CountDownLatch releaseWrite = new CountDownLatch(1);
+        final Buffer<Record<Log>> buffer = mock(Buffer.class);
+        doAnswer(invocation -> {
+            writeStarted.countDown();
+            releaseWrite.await();
+            return null;
+        }).when(buffer).writeAll(any(), anyInt());
+        HTTPSourceUnderTest.start(buffer);
+
+        final CompletableFuture<AggregatedHttpResponse> response = WebClient.of().execute(RequestHeaders.builder()
+                        .scheme(SessionProtocol.HTTP)
+                        .authority("127.0.0.1:2021")
+                        .method(HttpMethod.POST)
+                        .path("/log/ingest")
+                        .contentType(MediaType.JSON_UTF_8)
+                        .build(),
+                HttpData.ofUtf8("[{\"log\": \"somelog\"}]"))
+                .aggregate();
+        assertTrue(writeStarted.await(10, TimeUnit.SECONDS));
+
+        final CompletableFuture<Void> stopped = CompletableFuture.runAsync(HTTPSourceUnderTest::stop);
+        // Without a graceful shutdown, stop() drops the connection about a second after it starts.
+        Thread.sleep(3000);
+        releaseWrite.countDown();
+
+        assertThat(response.get(10, TimeUnit.SECONDS).status(), equalTo(HttpStatus.OK));
+        stopped.get(10, TimeUnit.SECONDS);
     }
 
     @Test
